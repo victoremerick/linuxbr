@@ -31,13 +31,20 @@ class ProfilePreferences(QDialog):
         title=QLabel(backend.display_name(item));title.setTextFormat(Qt.TextFormat.PlainText)
         title.setStyleSheet('font-size:22px;font-weight:600');layout.addWidget(title)
         note=QLabel('Downloads e permissões são configurados no Chromium deste perfil. As alterações nas janelas do navegador são aplicadas por ele e não são desfeitas ao cancelar este diálogo.');note.setWordWrap(True);layout.addWidget(note)
-        for label,section,icon in [('Pasta e confirmação de &downloads','downloads','folder-download'),
+        for label,section,icon in [('&Histórico de downloads','download-history','view-history'),
+                                   ('Pasta e confirmação de &downloads','downloads','folder-download'),
                                    ('Permissões deste &site','site','preferences-system-privacy'),
                                    ('&Notificações deste perfil','notifications','preferences-desktop-notification'),
                                    ('&Câmera deste perfil','camera','camera-web'),
                                    ('&Microfone deste perfil','microphone','audio-input-microphone')]:
             button=QPushButton(QIcon.fromTheme(icon),label)
             button.clicked.connect(lambda checked=False,key=section:self.open_native(key));layout.addWidget(button)
+        received = QPushButton(QIcon.fromTheme('insert-link'), 'Links recebidos pelo aplicativo…')
+        received.clicked.connect(self.incoming_links)
+        layout.addWidget(received)
+        actions = QPushButton(QIcon.fromTheme('view-list-details'), 'Ações do aplicativo no menu Iniciar…')
+        actions.clicked.connect(self.menu_actions)
+        layout.addWidget(actions)
         self.startup=QCheckBox('Abrir este perfil ao &entrar na sessão');self.startup.setChecked(options['session_start']);layout.addWidget(self.startup)
         form=QFormLayout();form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows);layout.addLayout(form)
         self.links=QComboBox();self.links.addItem('Manter links no próprio perfil','profile')
@@ -58,6 +65,22 @@ class ProfilePreferences(QDialog):
     def open_native(self, section):
         try:backend.open_profile_settings(self.identifier,section);self.error.setText('Preferências abertas no Chromium deste perfil.')
         except (OSError,ValueError) as exc:self.error.setText(str(exc))
+
+    def incoming_links(self):
+        from webapps_links_page import LinkSettings
+
+        try:
+            LinkSettings(self.identifier, self).exec()
+        except (OSError, ValueError) as error:
+            self.error.setText(str(error))
+
+    def menu_actions(self):
+        from webapps_actions_page import ActionPreferences
+
+        try:
+            ActionPreferences(self.identifier, self).exec()
+        except (OSError, ValueError) as error:
+            self.error.setText(str(error))
 
     def save(self):
         try:
@@ -136,7 +159,7 @@ class Window(QMainWindow):
         self.list.setAccessibleName('Aplicativos web e perfis instalados')
         self.list.itemDoubleClicked.connect(lambda _item:self.open_app())
         row=QGridLayout();layout.addLayout(row)
-        actions=[('Adicionar site','list-add',self.add),('Abrir perfil','document-open',self.open_app),('Novo perfil','user-group-new',self.new_session),('Renomear','edit-rename',self.rename),('Preferências','configure',self.preferences),('Atualizar lista','view-refresh',self.refresh)]
+        actions=[('Adicionar site','list-add',self.add),('Abrir perfil','document-open',self.open_app),('Novo perfil','user-group-new',self.new_session),('Renomear','edit-rename',self.rename),('Preferências','configure',self.preferences),('Atualizar lista','view-refresh',self.refresh),('Abrir como convidado','user-identity',self.open_guest),('Gerenciar downloads','folder-download',self.downloads)]
         for index,(label,icon,action) in enumerate(actions):
             button=QPushButton(QIcon.fromTheme(icon),label);button.clicked.connect(action);row.addWidget(button,index//3,index%3)
         more=QGridLayout();layout.addLayout(more)
@@ -353,6 +376,22 @@ class Window(QMainWindow):
         try:backend.launch(self.items[index]['id'])
         except (OSError,ValueError) as exc:QMessageBox.warning(self,'Não foi possível abrir',str(exc))
 
+    def open_guest(self):
+        index = self.list.currentRow()
+        if index >= 0:
+            try:
+                backend.launch_guest(self.items[index]['id'])
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, 'Abrir como convidado', str(error))
+
+    def downloads(self):
+        index = self.list.currentRow()
+        if index >= 0:
+            try:
+                backend.open_profile_settings(self.items[index]['id'], 'download-history')
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, 'Gerenciar downloads', str(error))
+
     def remove(self):
         index=self.list.currentRow()
         if index<0:return
@@ -368,9 +407,10 @@ def create_profile(item, parent=None):
         return dialog.identifier
 
 class ProfilePicker(QDialog):
-    def __init__(self, choices, parent=None):
+    def __init__(self, choices, parent=None, address=None):
         super().__init__(parent)
         self.choices=choices
+        self.address=address
         self.setWindowIcon(QIcon(str(backend.icon_path(choices[0]))))
         self.setWindowTitle('Escolher perfis — '+choices[0]['name'])
         self.setObjectName('profilePicker')
@@ -395,7 +435,8 @@ class ProfilePicker(QDialog):
         manage=QGridLayout();layout.addLayout(manage)
         self.rename_button=QPushButton(QIcon.fromTheme('edit-rename'),'Renomear perfil');self.rename_button.clicked.connect(self.rename_profile);manage.addWidget(self.rename_button,0,0)
         self.default_button=QPushButton(QIcon.fromTheme('emblem-favorite'),'Usar como padrão');self.default_button.clicked.connect(self.toggle_default);manage.addWidget(self.default_button,0,1)
-        preferences=QPushButton(QIcon.fromTheme('configure'),'Preferências');preferences.clicked.connect(self.preferences);manage.addWidget(preferences,1,0,1,2)
+        preferences=QPushButton(QIcon.fromTheme('configure'),'Preferências');preferences.clicked.connect(self.preferences);manage.addWidget(preferences,1,0)
+        guest=QPushButton(QIcon.fromTheme('user-identity'),'Abrir como convidado');guest.clicked.connect(self.open_guest);manage.addWidget(guest,1,1)
         self.error=QLabel();self.error.setWordWrap(True);layout.addWidget(self.error)
         row=QHBoxLayout();layout.addLayout(row)
         self.new_button=QPushButton(QIcon.fromTheme('list-add'),'Novo perfil')
@@ -417,6 +458,13 @@ class ProfilePicker(QDialog):
         if index<0:return
         try:ProfilePreferences(self.choices[index]['id'],self).exec();self.error.clear()
         except (OSError,ValueError) as exc:self.error.setText(str(exc))
+
+    def open_guest(self):
+        try:
+            backend.launch_guest(self.choices[0]['id'], self.address)
+            self.accept()
+        except (OSError, ValueError) as error:
+            self.error.setText(str(error))
 
     def refresh_status(self):
         states=backend.profile_states(self.choices)
@@ -465,7 +513,11 @@ class ProfilePicker(QDialog):
             for i in range(self.list.count()):
                 item=self.list.item(i)
                 if item.checkState()==Qt.CheckState.Checked:
-                    backend.launch(item.data(Qt.ItemDataRole.UserRole))
+                    identifier = item.data(Qt.ItemDataRole.UserRole)
+                    if self.address is not None:
+                        backend.launch(identifier, self.address)
+                    else:
+                        backend.launch(identifier)
                     item.setCheckState(Qt.CheckState.Unchecked)
         except (OSError,ValueError) as exc:self.error.setText(str(exc));return
         self.accept()
@@ -484,8 +536,33 @@ def open_site(url, parent=None):
         backend.launch(choices[0]['id']);return
     ProfilePicker(choices,parent).exec()
 
+
+def route_link(url, parent=None):
+    from webapps_links import matching_profiles, open_browser
+
+    matches = matching_profiles(url)
+    if not matches:
+        open_browser(url)
+    elif len(matches) == 1:
+        backend.launch(matches[0]['id'], url)
+    else:
+        ProfilePicker(matches, parent, address=url).exec()
+
+
+def open_menu_action(action, parent=None):
+    from webapps_actions import resolve
+
+    item, url = resolve(action)
+    profiles = backend.sessions(item['url'])
+    if not profiles:
+        raise ValueError('Restaure um perfil deste aplicativo no menu Iniciar.')
+    if len(profiles) == 1:
+        backend.launch(profiles[0]['id'], url)
+    else:
+        ProfilePicker(profiles, parent, address=url).exec()
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--offer');parser.add_argument('--launch');parser.add_argument('--open-site');parser.add_argument('--open-app');parser.add_argument('--new-profile');parser.add_argument('--preferences');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--offer');parser.add_argument('--launch');parser.add_argument('--open-site');parser.add_argument('--open-app');parser.add_argument('--new-profile');parser.add_argument('--preferences');parser.add_argument('--route-link');parser.add_argument('--menu-action');args=parser.parse_args()
     for item in backend.installed():
         entry=backend.apps_dir()/f'linuxbr-webapp-{item["id"]}.desktop'
         if 'NoDisplay=true' not in entry.read_text():backend.save_record(item['id'],item)
@@ -493,6 +570,18 @@ def main():
         backend.launch(args.launch);return
     app=QApplication(sys.argv);app.setApplicationName('Linux BR — Aplicativos web')
     app.setDesktopFileName('linuxbr-webapps')
+    if args.route_link:
+        try:
+            route_link(args.route_link)
+        except Exception as error:
+            QMessageBox.warning(None, 'Não foi possível abrir o link', str(error))
+        return
+    if args.menu_action:
+        try:
+            open_menu_action(args.menu_action)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(None, 'Não foi possível abrir a ação', str(error))
+        return
     if args.preferences:
         try:ProfilePreferences(args.preferences).exec()
         except (OSError,ValueError) as exc:QMessageBox.warning(None,'Não foi possível abrir',str(exc))

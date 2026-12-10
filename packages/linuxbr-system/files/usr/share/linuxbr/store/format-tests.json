@@ -14,6 +14,48 @@
       "result": "pass",
       "checks": "Instalação, identificação na biblioteca, execução e remoção pela integração Homebrew Core.",
       "evidence": "Contêiner Debian 13. O comando hello executou Hello, world! e ficou ausente após a remoção."
+    },
+    {
+      "manager": "deb",
+      "target": "concalc",
+      "origin": "https://deb.debian.org/debian",
+      "artifact": "061fee238af2d827c56d9f4c1e5c29cc78d040a8e4838f757ed9c01d3029e6bf",
+      "linuxbr": "Laboratório Debian 13",
+      "version": "0.9.3-1",
+      "architecture": "x86_64",
+      "date": "2026-11-17",
+      "environment": "laboratory",
+      "result": "pass",
+      "checks": "Integridade do pacote DEB, dependências no conjunto offline e execução do binário extraído.",
+      "evidence": "Debian 13 em WSL. A expressão 2+3*4 retornou 14."
+    },
+    {
+      "manager": "deb",
+      "target": "csvtool",
+      "origin": "https://deb.debian.org/debian",
+      "artifact": "1bcb26aa8de90d2c5482fdf28b9fdc2eb65855affe57f94fa1e4d60c7a8fd82f",
+      "linuxbr": "Laboratório Debian 13",
+      "version": "2.4-3+b4",
+      "architecture": "x86_64",
+      "date": "2026-11-17",
+      "environment": "laboratory",
+      "result": "pass",
+      "checks": "Integridade do pacote DEB, dependências no conjunto offline e leitura da coluna de um CSV.",
+      "evidence": "Debian 13 em WSL. O binário extraído retornou os valores da segunda coluna."
+    },
+    {
+      "manager": "scoop",
+      "target": "main.bbk-cli",
+      "origin": "https://scoop.sh/",
+      "artifact": "59bacb0ff9d859acd0e3b9aaaafc56ba9bba134fe4d8c9f7d6c98ebf41303764",
+      "linuxbr": "Laboratório Debian 13 com Wine 10.0",
+      "version": "5.1.0",
+      "architecture": "x86_64",
+      "date": "2026-11-17",
+      "environment": "laboratory",
+      "result": "limited",
+      "checks": "Manifesto Scoop, arquivo PE amd64, SHA-256 publicado e abertura no Wine 10.0 de 64 bits.",
+      "evidence": "A versão 5.1.0 e a ajuda apareceram no terminal do laboratório Debian 13 com rede isolada. Medição de rede pendente."
     }
   ]
 }

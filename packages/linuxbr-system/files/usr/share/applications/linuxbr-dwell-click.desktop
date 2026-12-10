@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Clique por permanência
+Comment=Clique mantendo o ponteiro parado e ajuste a espera
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_pointer.py
+Icon=input-mouse
+Categories=Settings;Accessibility;
+Keywords=acessibilidade;mouse;permanência;ponteiro;clique;
+Terminal=false
+StartupNotify=true

@@ -11,7 +11,7 @@ function profileSettingsTarget(address) {
      host.split('.').some(label=>!label||label.length>63||label.startsWith('-')||label.endsWith('-'))||
      ['.localhost','.local','.internal','.test','.invalid'].some(suffix=>host.endsWith(suffix)))
     throw new Error('Origem do aplicativo inválida.');
-  const pages={downloads:'chrome://settings/downloads',
+  const pages={downloads:'chrome://settings/downloads','download-history':'chrome://downloads/',
     site:'chrome://settings/content/siteDetails?site='+encodeURIComponent(origin.origin),
     notifications:'chrome://settings/content/notifications',
     camera:'chrome://settings/content/camera',microphone:'chrome://settings/content/microphone'};

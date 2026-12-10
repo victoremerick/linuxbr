@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Ferramentas do Explorador
+Comment=Confira a integridade, o espaço em disco e as cópias de seus arquivos
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py
+Icon=system-file-manager
+Categories=Utility;FileTools;
+Keywords=arquivo;duplicado;manifesto;integridade;lixeira;cartão;metadados;armazenamento;atalho;PDF;OCR;
+Terminal=false
+StartupNotify=true
+Actions=Retention;
+
+[Desktop Action Retention]
+Name=Revisar retenção da Lixeira
+Icon=user-trash
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py lixeira
+

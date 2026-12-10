@@ -129,9 +129,50 @@ def _same_volume_parent(root, parts, device, mount_id):
     except BaseException:os.close(current);raise
 
 
-def scan(category, cancel=None, notify=None, now=None):
+def trash_volumes(paths=None):
+    from explorer_integrity import mount_folders
+
+    paths = locations() if paths is None else paths
+    uid = os.geteuid()
+    found = {}
+    for mount in sorted(mount_folders()):
+        parent = mount / '.Trash'
+        candidates = [mount / f'.Trash-{uid}']
+        try:
+            info = parent.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX:
+                candidates.append(parent / str(uid))
+        except (PermissionError, FileNotFoundError, NotADirectoryError):
+            pass
+        for path in candidates:
+            found[path] = mount
+    found[paths['trash']] = None
+    volumes = {}
+    for path, mount in found.items():
+        try:
+            descriptor = directory_fd(path)
+            try:
+                if os.fstat(descriptor).st_uid == uid:
+                    volumes[path] = mount
+            finally:
+                os.close(descriptor)
+        except (OSError, ValueError):
+            continue
+    return volumes
+
+
+def selected_trash(paths, category, trash_root):
+    if trash_root is None:
+        return paths[category]
+    root = Path(trash_root)
+    if category != 'trash' or root not in trash_volumes(paths):
+        raise ValueError('A Lixeira do volume não está disponível para a conta atual.')
+    return root
+
+
+def scan(category, cancel=None, notify=None, now=None, *, trash_root=None):
     if category not in ('cache','trash'):raise ValueError('Escolha cache ou lixeira.')
-    paths=locations();root=paths[category]
+    paths=locations();root=selected_trash(paths,category,trash_root)
     if root.is_symlink():raise ValueError('A pasta selecionada é um link. A limpeza automática foi recusada.')
     result={'category':category,'root':str(root),'root_identity':None,'root_mount_id':None,'entries':[],'bytes':0,'hashed_bytes':0,
             'skipped':0,'errors':[],'scanned_at':datetime.now(timezone.utc).isoformat()}
@@ -204,8 +245,8 @@ def _restore_capture(parent,capture,name,path,result):
         result['errors'].append('O nome original está ocupado ou não pôde ser restaurado. Item preservado em '+str(path))
 
 
-def clean(plan, cancel=None, notify=None):
-    paths=locations();current_root=paths.get(plan['category'])
+def clean(plan, cancel=None, notify=None, *, trash_root=None):
+    paths=locations();current_root=selected_trash(paths,plan['category'],trash_root)
     if current_root is None or str(current_root)!=plan['root']:raise ValueError('O destino de limpeza mudou. Confira novamente.')
     result={'removed':0,'changed_or_retained':0,'errors':[],'cancelled':False,'preserved':[],
             'limitations':['Feche os aplicativos antes de conferir e limpar. Arquivos em uso podem continuar mudando durante a limpeza.']}

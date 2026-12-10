@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Navegação por acionador
+Comment=Percorra os controles de uma janela com uma tecla ou acionador
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_switch.py
+Icon=preferences-desktop-accessibility
+Categories=Settings;Accessibility;
+Keywords=acionador;acessibilidade;varredura;teclado;botão;
+Terminal=false
+StartupNotify=true

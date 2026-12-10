@@ -11,23 +11,27 @@ def fields(path):
         for key,value in re.findall(r'"([^"\\]+)"\s*"((?:\\.|[^"\\])*)"',text)}
 
 
-def installed_games(home=None):
+def libraries(home=None):
     home=Path(home or Path.home())
     roots=[home/'.local/share/Steam',home/'.steam/steam',
         home/'.var/app/com.valvesoftware.Steam/.local/share/Steam']
-    libraries={}
+    discovered={}
     for root in roots:
         if not root.is_dir():continue
-        libraries[str(root.resolve())]=root
+        discovered[str(root.resolve())]=root
         folder=root/'steamapps/libraryfolders.vdf'
         try:
             if folder.is_file() and folder.stat().st_size<=1024*1024:
                 for value in re.findall(r'"path"\s*"((?:\\.|[^"\\])*)"',folder.read_text(encoding='utf-8',errors='replace')):
                     path=Path(value.replace('\\\\','\\'))
-                    if path.is_absolute() and path.is_dir():libraries[str(path.resolve())]=path
+                    if path.is_absolute() and path.is_dir():discovered[str(path.resolve())]=path
         except OSError:continue
+    return [Path(path) for path in discovered]
+
+
+def installed_games(home=None):
     result=[];seen=set()
-    for root in libraries.values():
+    for root in libraries(home):
         for index,path in enumerate((root/'steamapps').glob('appmanifest_*.acf')):
             if index>=1000:break
             try:
@@ -36,7 +40,8 @@ def installed_games(home=None):
                 if any(ord(character)<32 for character in name):continue
                 seen.add((identifier,str(root)))
                 result.append(dict(id=identifier,name=name,library=str(root),
-                    prefix=str(root/'steamapps/compatdata'/identifier),status='Não testado nesta versão'))
+                    install_dir=value.get('installdir', ''), prefix=str(root/'steamapps/compatdata'/identifier),
+                    status='Não testado nesta versão'))
             except (OSError,ValueError):continue
     return sorted(result,key=lambda item:item['name'].casefold())
 

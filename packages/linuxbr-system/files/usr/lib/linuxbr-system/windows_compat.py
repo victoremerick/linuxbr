@@ -144,6 +144,7 @@ class WindowsCompatibility(QWidget):
         row=QHBoxLayout()
         self.open_button=self.button(row,'Abrir / instalar',self.guided_install)
         self.open_button.setProperty('primary',True)
+        self.inspect_button = self.button(row, 'Inspecionar instalador…', self.inspect_selected, 'document-preview')
         self.button(row,'Editar BAT / CMD',self.edit_script)
         self.button(row,'Abrir pasta Downloads',self.open_downloads)
         self.button(row,'Procurar na Loja',lambda:self.launch(['linuxbr-store']))
@@ -182,6 +183,13 @@ class WindowsCompatibility(QWidget):
         self.button(row,'Abrir detalhes na Steam',self.steam_details,'steam')
         self.button(row,'Pasta de compatibilidade do jogo',self.steam_prefix,'folder-open');page.addLayout(row)
         self.button(page,'Gráficos do jogo na Steam…',self.steam_graphics,'preferences-desktop-display')
+        self.button(page,'Medir desempenho do jogo…',self.measure_steam,'utilities-system-monitor')
+        self.button(page,'Copiar e restaurar salvamentos…',self.game_saves,'document-save')
+        self.button(page,'Requisitos, DRM e antitrapaça…',self.game_requirements,'dialog-information')
+        row = QHBoxLayout()
+        self.button(row, 'Mover para outra biblioteca…', self.move_game_library, 'drive-harddisk')
+        self.button(row, 'Movimentações pendentes…', self.recover_game_move, 'document-revert')
+        page.addLayout(row)
         self.button(page,'Registrar ensaio do jogo…',self.report_proton,'document-export')
         self.note(page,'A lista lê os registros locais da Steam. Não altera Proton, opções de inicialização, '
             'saves ou ambientes. Jogos sem avaliação aparecem como Não testado nesta versão.')
@@ -235,6 +243,69 @@ class WindowsCompatibility(QWidget):
         path=Path(item['prefix'])
         if path.is_dir():self.open_path(path)
         else:self.problem('Este jogo não possui ambiente Proton local. Pode usar uma edição Linux ou ainda não ter sido iniciado.')
+
+    def measure_steam(self):
+        from game_performance_page import GamePerformance
+        from windows_graphics import read_settings, steam_option, valid_path
+
+        selected = self.steam_games.currentItem()
+        game = selected.data(0, Qt.ItemDataRole.UserRole) if selected else None
+        if not game:
+            self.problem('Selecione um jogo instalado na lista.')
+            return
+        try:
+            path = valid_path(data_root() / 'steam-graphics' / (game['id'] + '.json'))
+            state = read_settings(path)['current']
+            launch = steam_option(state['renderer'], state['window'], state.get('gpu'))
+            GamePerformance(game, launch, self).exec()
+        except (OSError, ValueError) as error:
+            self.problem(str(error))
+
+    def game_saves(self):
+        from game_saves_page import GameSaves
+
+        selected = self.steam_games.currentItem()
+        game = selected.data(0, Qt.ItemDataRole.UserRole) if selected else None
+        if not game:
+            self.problem('Selecione um jogo instalado na lista.')
+            return
+        try:
+            GameSaves(game, self).exec()
+        except (OSError, ValueError) as error:
+            self.problem(str(error))
+
+    def move_game_library(self):
+        from game_library_page import LibraryMove
+
+        selected = self.steam_games.currentItem()
+        game = selected.data(0, Qt.ItemDataRole.UserRole) if selected else None
+        if not game:
+            self.problem('Selecione um jogo instalado na lista.')
+            return
+        try:
+            LibraryMove(game, self).exec()
+            self.refresh_steam_games()
+        except (OSError, ValueError) as error:
+            self.problem(str(error))
+
+    def game_requirements(self):
+        from game_requirements_page import GameRequirements
+
+        selected = self.steam_games.currentItem()
+        game = selected.data(0, Qt.ItemDataRole.UserRole) if selected else None
+        if not game:
+            self.problem('Selecione um jogo instalado na lista.')
+            return
+        try:
+            GameRequirements(game, self).exec()
+        except (OSError, ValueError) as error:
+            self.problem(str(error))
+
+    def recover_game_move(self):
+        from game_library_page import recover
+
+        recover(self)
+        self.refresh_steam_games()
 
     def report_proton(self):
         from compatibility_report import CompatibilityReport, proton_version
@@ -540,6 +611,7 @@ class WindowsCompatibility(QWidget):
 
     def review(self):
         self.open_button.setEnabled(False)
+        self.inspect_button.setEnabled(Path(self.file.text()).suffix.lower() in ('.exe', '.msi'))
         if not self.file.text().strip():
             self.detail.setText('EXE, MSI, BAT e CMD são abertos com Wine, sem acesso administrativo.');return
         try:
@@ -548,6 +620,11 @@ class WindowsCompatibility(QWidget):
             self.detail.setText(f'{path.name} — {kind}. Clique em Abrir / instalar para executar.')
             self.open_button.setEnabled(bool(shutil.which('wine')))
         except (OSError,ValueError) as error:self.detail.setText(str(error))
+
+    def inspect_selected(self, filename=None):
+        from windows_inspection_page import InstallerInspection
+
+        InstallerInspection(filename or self.file.text(), self).exec()
 
     def edit_script(self):
         try:
@@ -563,6 +640,10 @@ class WindowsCompatibility(QWidget):
         dialog=QDialog(self);dialog.setWindowTitle('Executar script Windows' if script else 'Instalar programa Windows');dialog.resize(540,320)
         layout=QVBoxLayout(dialog)
         label=QLabel(path.name+' — '+kind);label.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(label)
+        if not script:
+            inspect = QPushButton(QIcon.fromTheme('document-preview'), 'Ver dados do instalador…', dialog)
+            inspect.clicked.connect(lambda: self.inspect_selected(str(path)))
+            layout.addWidget(inspect)
         self.note(layout,'Escolha onde instalar. Um ambiente separado mantém ajustes e bibliotecas deste programa separados dos demais. Os programas continuam tendo os acessos da sua conta.')
         if script:self.note(layout,'Este script pode alterar ou apagar arquivos acessíveis à sua conta. Revise o conteúdo em Editar BAT / CMD antes de executar. Comandos exclusivos do Windows podem não funcionar. A unidade C: deste ambiente pertence ao Wine.')
         target=QComboBox();target.addItem('Novo ambiente para este programa (recomendado)',None)

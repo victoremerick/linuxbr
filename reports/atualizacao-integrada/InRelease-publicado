@@ -1,0 +1,22 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: LinuxBR
+Label: Linux BR
+Suite: trixie
+Codename: trixie
+Architectures: amd64
+Components: main
+Description: Atualizações Linux BR
+Date: Thu, 10 Dec 2026 21:53:42 GMT
+Valid-Until: Thu, 24 Dec 2026 21:53:42 GMT
+SHA256:
+ 27093aef230ac739a914b204ca60900eb13f3a35ec5c88a048f6f5fed888ab06 12660 main/binary-amd64/Packages
+ 5667dd374841f5444b7d33b1b199c8740b6d5d9b6efa219c709fe773a10832df 3789 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQRAQEBSMTrGHzjCWT774ISD/TCPzAUCaxsfZgAKCRD74ISD/TCP
+zM5eAQCPCDqSB+Xm2do9CGCbGA/EULEkNAhzbYn26aoFl2VDlQD/SOHo1Nc4i5CQ
+OSp89AKwzMAt+jM5YIcmcEHqmXz+3QM=
+=SJ+G
+-----END PGP SIGNATURE-----

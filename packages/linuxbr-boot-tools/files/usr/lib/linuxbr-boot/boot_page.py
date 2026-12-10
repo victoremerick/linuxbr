@@ -20,7 +20,15 @@ class BootOptions(QWidget):
         self.buttons=[]
         for label,icon,action in [('Consultar opções','view-refresh',None),('Usar somente na próxima inicialização','system-reboot','once'),('Salvar como padrão','document-save','persistent'),('Cancelar seleção temporária','edit-undo','cancel'),('Restaurar configuração anterior','document-revert','restore')]:
             button=QPushButton(QIcon.fromTheme(icon),label);button.clicked.connect(lambda _,a=action:self.request(a));layout.addWidget(button);self.buttons.append(button)
+        firmware = QPushButton(QIcon.fromTheme('system-reboot'), 'Sistemas de inicialização UEFI…')
+        firmware.clicked.connect(self.open_firmware)
+        layout.addWidget(firmware)
         self.status=QLabel();self.status.setWordWrap(True);self.status.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(self.status);layout.addStretch();self.ready()
+
+    def open_firmware(self):
+        from firmware_page import FirmwarePage
+
+        FirmwarePage(self).exec()
 
     def ready(self):
         busy=self.process is not None

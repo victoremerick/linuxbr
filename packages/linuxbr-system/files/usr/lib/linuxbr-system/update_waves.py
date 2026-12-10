@@ -22,12 +22,18 @@ MANIFEST = DIRECTORY / 'update-wave.gpg'
 KEYRING = DIRECTORY / 'update-wave-keyring.gpg'
 MAX_MANIFEST = 1024 * 1024
 SHA256 = re.compile(r'[0-9a-f]{64}')
+PACKAGE_FIELDS = {'name': re.compile(r'[a-z0-9][a-z0-9+.-]{1,199}'),
+                  'version': re.compile(r'[0-9][A-Za-z0-9.+~:-]{0,199}'),
+                  'architecture': re.compile(r'[a-z0-9][a-z0-9-]{0,29}'), 'sha256': SHA256}
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 CLIENT_ROUTES = {
     ('POST', '/v1/manifest'), ('POST', '/v1/inventory'), ('POST', '/v1/result'),
     ('GET', '/v1/diagnostic'), ('POST', '/v1/diagnostic'), ('POST', '/v1/policy'),
     ('POST', '/v1/health-checks'),
+    ('POST', '/v1/temporary-operation'),
+    ('POST', '/v1/device-identity'),
+    ('POST', '/v1/quarantine'),
     ('GET', '/v1/retirement'), ('POST', '/v1/retirement'),
 }
 
@@ -80,6 +86,20 @@ def verify_manifest(manifest, organization, wave, archives, now):
             any(not isinstance(item, str) or not SHA256.fullmatch(item) for item in expected) or
             len(set(expected)) != len(expected) or sorted(expected) != sorted(archives)):
         raise ValueError('Os pacotes da transação diferem da revisão aprovada.')
+    if 'packages' in manifest:
+        packages = manifest['packages']
+        error = 'A relação de versões e hashes do manifesto é inválida.'
+        if not isinstance(packages, list) or len(packages) != len(expected):
+            raise ValueError(error)
+        for package in packages:
+            if not isinstance(package, dict) or package.keys() != PACKAGE_FIELDS.keys():
+                raise ValueError(error)
+            if any(not isinstance(package[key], str) or not pattern.fullmatch(package[key])
+                   for key, pattern in PACKAGE_FIELDS.items()):
+                raise ValueError(error)
+        if (len({(item['name'], item['architecture']) for item in packages}) != len(expected) or
+                sorted(item['sha256'] for item in packages) != sorted(expected)):
+            raise ValueError(error)
     return revision
 
 
@@ -132,14 +152,24 @@ def config_path(config, field, default=None):
     return path
 
 
-def request(config, method, path, payload=None):
+def request(config, method, path, payload=None, *, device_headers=None, connect_ip=None):
     if (method, path) not in CLIENT_ROUTES:
         raise ValueError('Operação do serviço de atualização inválida.')
-    host, port = endpoint(config)
     token_path = config_path(config, 'token_file', str(DIRECTORY / 'update-wave-token'))
     token = trusted_file(token_path, private=True).decode('ascii').strip()
     if not TOKEN.fullmatch(token):
         raise ValueError('Credencial do dispositivo inválida.')
+    if device_headers is None:
+        from organization_identity import proof_headers
+        device_headers = proof_headers(config, method, path, payload)
+    if connect_ip is None:
+        from organization_quarantine import management_pin
+        connect_ip = management_pin(config)
+    return service_request(config, method, path, payload, token, device_headers=device_headers, connect_ip=connect_ip)
+
+
+def service_request(config, method, path, payload, token=None, *, device_headers=None, connect_ip=None):
+    host, port = endpoint(config)
     if 'ca_file' in config:
         ca = trusted_file(config_path(config, 'ca_file')).decode('ascii')
         context = ssl.create_default_context(cadata=ca)
@@ -148,10 +178,30 @@ def request(config, method, path, payload=None):
     body = json.dumps(payload, allow_nan=False).encode('utf-8') if payload is not None else None
     if body is not None and len(body) > 16384:
         raise ValueError('Relatório excede o limite do serviço.')
-    connection = HTTPSConnection(host, port, context=context, timeout=8)
+    if connect_ip is not None:
+        from ipaddress import ip_address
+        import socket
+
+        verified_ip = str(ip_address(connect_ip))
+        class PinnedConnection(HTTPSConnection):
+            def connect(self):
+                connection = socket.create_connection((verified_ip, port), self.timeout)
+                try:
+                    self.sock = context.wrap_socket(connection, server_hostname=host)
+                except BaseException:
+                    connection.close()
+                    raise
+
+        connection = PinnedConnection(host, port, context=context, timeout=8)
+    else:
+        connection = HTTPSConnection(host, port, context=context, timeout=8)
     try:
-        connection.request(method, path, body=body,
-                           headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        headers = {'Content-Type': 'application/json'}
+        if token is not None:
+            headers['Authorization'] = 'Bearer ' + token
+        if device_headers:
+            headers.update(device_headers)
+        connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
         if response.status != 200:
             raise HttpStatusError(response.status)
@@ -182,6 +232,34 @@ def inventory():
         release = None
     return {'release': release, 'free_bytes': shutil.disk_usage('/').free,
             'reboot_pending': Path('/run/reboot-required').exists()}
+
+
+def installed_edition():
+    editions = {'linuxbr-desktop-edition': 'desktop', 'linuxbr-server': 'vm-server'}
+    try:
+        result = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Package}\\t${db:Status-Status}\\n', *editions],
+                                stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=3,
+                                text=True, check=False, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    installed = [edition for package, edition in editions.items()
+                 if f'{package}\tinstalled' in result.stdout.splitlines()]
+    return installed[0] if len(installed) == 1 else None
+
+
+def send_inventory(config):
+    basic = inventory()
+    try:
+        from apt_key_rotation import archive_fingerprints
+        keys = archive_fingerprints()
+    except ImportError:
+        keys = None
+    try:
+        request_json(config, 'POST', '/v1/inventory', {**basic, 'edition': installed_edition(), 'archive_keys': keys})
+    except HttpStatusError as error:
+        if error.status != 400:
+            raise
+        request_json(config, 'POST', '/v1/inventory', basic)
 
 
 def decode_manifest(signed):
@@ -282,7 +360,12 @@ def main(argv=None):
         config = read_config()
         if args.action == 'heartbeat':
             if config and 'endpoint' in config:
-                request_json(config, 'POST', '/v1/inventory', inventory())
+                from organization_identity import renew
+                try:
+                    renew(config)
+                except (OSError, ValueError, KeyError, ImportError, subprocess.SubprocessError) as error:
+                    print(f'Linux BR · Identidade da organização: {error}', file=sys.stderr)
+                send_inventory(config)
         else:
             if not config or 'endpoint' not in config or not IDENTIFIER.fullmatch(args.revision):
                 raise ValueError('Revise o cadastro e o identificador da revisão.')

@@ -1,0 +1,10 @@
+[Unit]
+Description=Consultar isolamento da organização a cada minuto
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

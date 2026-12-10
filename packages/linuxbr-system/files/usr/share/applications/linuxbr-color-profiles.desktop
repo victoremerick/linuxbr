@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Perfis de cor por monitor
+Comment=Escolha e confira a aplicação de um perfil ICC
+Exec=/usr/bin/linuxbr-color-profiles
+Icon=preferences-desktop-color
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=ICC;ICM;cor;tela;monitor;

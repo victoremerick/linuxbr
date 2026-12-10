@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=saveOffline;
+X-KDE-Protocols=smb
+X-KDE-RequiredNumberOfUrls=1
+
+[Desktop Action saveOffline]
+Name=Disponibilizar para leitura offline…
+Icon=folder-sync
+Exec=/usr/bin/linuxbr-smb-offline --pasta %u

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Régua de leitura
+Comment=Realce uma faixa da tela para acompanhar textos
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_pointer.py --regua
+Icon=view-grid
+Categories=Settings;Accessibility;
+Keywords=acessibilidade;leitura;régua;monitor;foco;
+Terminal=false
+StartupNotify=true

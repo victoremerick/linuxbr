@@ -35,6 +35,7 @@ native('system',[
  ('session','Entrada e saída da sessão','Restaurar janelas, sair, desligar e comportamento da sessão.','system-log-out','kcm_smserver'),
  ('energy-history','Uso de energia','Estatísticas e informações de consumo disponíveis.','battery','kcm_energyinfo')])
 add('system','clipboard','Área de transferência','Histórico, tamanho, comportamento e dados da área de transferência.','edit-paste','tool','clipboard')
+add('system','monitor-color-profiles','Perfis de cor dos monitores','Importe perfis ICC e associe cada perfil ao monitor correspondente.','preferences-desktop-color','app','linuxbr-color-profiles',keywords='calibrar cores ICC colorimetria monitor')
 add('system','dock-power','Energia por carregador e dock','Escolha perfis de desempenho e comportamento em inatividade por tipo de alimentação.','preferences-system-power-management','app','linuxbr-power-devices',keywords='energia bateria dock carregador tomada estação suspensão')
 add('system','virtualization','Máquinas virtuais','Crie, configure e gerencie máquinas, discos e redes virtuais.','computer','app','linuxbr-virtual-machines',keywords='hyper-v hyperv vm máquina virtual kvm qemu virtualbox')
 add('system','remote-admin','Central de Administração Remota','Administre serviços, armazenamento, rede e máquinas virtuais de um servidor autorizado.','network-server','app','linuxbr-admin-remote',keywords='cockpit servidor administração remota')
@@ -68,6 +69,9 @@ add('devices','touchpad-test','Configurar e testar o touchpad','Ajuste o toque e
 add('devices','input-remapping','Remapear teclas e botões','Perfis por teclado, combinações, macros e opção de parar o remapeamento.','input-keyboard','app','linuxbr-input-remapping')
 add('devices','tablet-test','Calibrar mesa digitalizadora','Ajuste área, monitor e botões e teste a pressão da caneta.','input-tablet','app','linuxbr-tablet-check')
 add('devices','scan','Digitalizar documento','Scanners locais e de rede disponíveis.','scanner','app','skanpage')
+add('devices','scan-duplex','Digitalização frente e verso','Digitalize pelos dois lados em um único PDF com um scanner compatível.','scanner','app','linuxbr-scan-duplex',keywords='duplex alimentador ADF scanner PDF')
+add('devices','print-pin','Impressão protegida por PIN','Envie trabalhos protegidos para uma fila compatível.','printer','app','linuxbr-print-pin',keywords='CUPS pin código impressão confidencial ipps')
+add('devices','bluetooth-audio-profiles','Perfis de áudio Bluetooth','Escolha o perfil de som e microfone de um dispositivo Bluetooth conectado.','audio-headset','app','linuxbr-bluetooth-audio',keywords='headset A2DP HFP fone microfone Bluetooth')
 add('devices','scan-share','Digitalizar e enviar','Digitalize uma página em PDF e envie a um dispositivo pareado.','document-send','app','linuxbr-scan-share',keywords='scanner digitalização KDE Connect')
 add('devices','camera','Câmera e permissões','Permissões de câmera por aplicativo e limites dos formatos.','camera-web','tool','permissions')
 add('devices','media-test','Testar câmera e microfone','Veja a prévia da câmera e o nível da entrada de áudio selecionada.','camera-web','tool','media-test',keywords='webcam vídeo teleconferencia conferencia microfone')
@@ -78,6 +82,7 @@ native('network',[
  ('hotspot','Compartilhar conexão','Hotspot e conexão compartilhada conforme o adaptador.','network-wireless-hotspot','kcm_networkmanagement'),
  ])
 add('network','network-information','Detalhes da conexão','Adaptadores, endereços IPv4/IPv6, gateway, DNS e propriedades da conexão.','network-workgroup','embedded','Detalhes da conexão')
+add('network','offline-network-files','Arquivos de rede offline','Atualize e consulte cópias locais de pastas compartilhadas por SMB.','folder-remote','app','linuxbr-smb-offline',keywords='rede SMB Samba CIFS compartilhamento offline')
 for identifier,title,description,icon,page in [('ip','Endereços IP e DNS','Propriedades IPv4 e IPv6 por conexão.','network-wired','Endereços IP e DNS'),('proxy','Proxy','Servidor manual ou configuração automática PAC e alcance.','network-server','Proxy'),('firewall','Firewall','Regras, portas, serviços de rede e proteção de conexões.','security-high','Firewall'),('network-drives','Unidades e compartilhamentos','Compartilhamentos SMB e letras de unidade de rede.','folder-network','Arquivos e atalhos')]:add('network',identifier,title,description,icon,'embedded',page)
 native('appearance',[
  ('background','Plano de fundo','Papel de parede, imagens e apresentação de slides.','preferences-desktop-wallpaper','kcm_wallpaper'),
@@ -107,6 +112,15 @@ add('apps','webapps','Aplicativos web e perfis','Sites em janelas próprias, fav
 add('apps','windows-apps','Programas Windows','Instaladores, ambientes Wine, receitas e reparação.','wine','app','linuxbr-windows')
 add('apps','install-file','Instalar a partir de arquivo','Revisar um DEB, Flatpak, EXE ou MSI.','package-x-generic','app','linuxbr-install-package')
 for identifier,title,description,page in [('users','Usuários','Contas locais, senha, foto, tipo de conta e acesso.','Usuários'),('organization','Trabalho, escola e domínio','Integração com domínio e contas da organização.','Organização')]:add('accounts',identifier,title,description,'system-users','embedded',page)
+for category, identifier, title, description, icon, target, keywords in [
+    ('accounts', 'organization-certificate', 'Identidade do equipamento', 'Consulte o certificado e confirme sua renovação com a organização.', 'document-encrypt', 'organization_certificate_page.py', 'certificado empresa identidade renovação'),
+    ('accounts', 'temporary-operations', 'Autorizações temporárias', 'Revise e use uma operação aprovada pela equipe de TI.', 'appointment-soon', 'temporary_operations_page.py', 'organização administração prazo concessão permissão'),
+    ('privacy', 'kiosk-mode', 'Modo quiosque', 'Escolha o aplicativo de atendimento, a retenção de dados e a saída para manutenção.', 'preferences-desktop', 'kiosk_settings.py', 'quiosque kiosk terminal portal atendimento'),
+    ('privacy', 'fido-login', 'Chave física de entrada', 'Cadastre uma chave com PIN após testar a senha de recuperação local.', 'system-lock-screen', 'fido_login_page.py', 'entrada login autenticação FIDO2 PIN YubiKey'),
+    ('devices', 'usb-class-control', 'Controle de periféricos USB', 'Revise classes e exceções, preservando dispositivos de entrada e acessibilidade.', 'drive-removable-media-usb', 'usb_classes_page.py', 'USB braille teclado acessibilidade política USBGuard'),
+    ('network', 'organization-quarantine', 'Isolamento de rede', 'Prepare o canal de gestão e revise pedidos de isolamento da organização.', 'network-offline', 'organization_quarantine_page.py', 'quarentena firewall gestão isolamento nftables'),
+]:
+    add(category, identifier, title, description, icon, 'app', '/usr/lib/linuxbr-system/' + target, keywords=keywords)
 native('accounts',[
  ('signin','Opções de entrada','Contas, senhas e opções oferecidas para a sessão.','preferences-desktop-user-password','kcm_users'),
  ('login-screen','Tela de entrada','Preferências do gerenciador de login e entrada automática.','preferences-system-login','kcm_sddm'),
@@ -146,7 +160,7 @@ add('privacy','protection','Proteção e integridade','Estado de proteção, atu
 add('privacy','web-permissions','Permissões dos sites','Preferências e permissões por perfil de aplicativo web.','internet-web-browser','app','linuxbr-webapps')
 add('privacy','key-lock','Bloqueio por chave de segurança','Bloquear a sessão ao remover uma chave FIDO.','security-high','app','linuxbr-key-lock')
 add('privacy','recovery-keys','Chaves de recuperação','Verificar e guardar frases de volumes LUKS e exportar cópias criptografadas.','dialog-password','app','linuxbr-recovery-keys')
-add('update-center','updates','Atualizações do sistema e aplicativos','Consultar, revisar, instalar e acompanhar atualizações.','system-software-update','app','linuxbr-store','--updates')
+add('update-center', 'updates', 'Atualizações do Linux BR', 'Verificar a nova versão e atualizar a edição completa com recuperação.', 'system-software-update', 'embedded', 'release-updates')
 add('update-center','firmware','Atualizações de firmware','Dispositivos, versões oferecidas e instalação pelo fwupd.','preferences-devices-cpu','app','linuxbr-store','--firmware')
 add('update-center','update-recovery','Proteção antes de atualizar','Condições, pontos de sistema, recuperação e versão instalada.','document-revert','embedded','Atualizações')
 add('update-center','update-sources','Fontes e canais','Repositórios configurados, confiança e disponibilidade de atualizações.','network-server','app','linuxbr-store','--sources')

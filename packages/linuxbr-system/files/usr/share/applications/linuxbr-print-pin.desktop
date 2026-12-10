@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Impressão com PIN
+Comment=Envie documentos protegidos para liberar na impressora
+Exec=/usr/bin/linuxbr-print-pin
+Icon=printer
+Terminal=false
+Categories=Office;Printing;
+Keywords=PIN;impressora;IPP;impressão segura;

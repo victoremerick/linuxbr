@@ -1,0 +1,11 @@
+[Unit]
+Description=Monitorar o nobreak da sessão Linux BR
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_ups.py --monitorar
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

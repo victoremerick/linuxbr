@@ -1,0 +1,5 @@
+---
+type: viewmodule
+name: linuxbr_recovery_key
+interface: qtplugin
+load: libcalamares_viewmodule_linuxbr_recovery_key.so

@@ -7,7 +7,9 @@ ConditionKernelCommandLine=!boot=live
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/lib/linuxbr-system/update_waves.py heartbeat
-TimeoutStartSec=30
+TimeoutStartSec=65
+StateDirectory=linuxbr-identity
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -1,5 +1,8 @@
 """Processo privilegiado da primeira configuração, ativado pelo Calamares."""
+import base64
+import binascii
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -26,6 +29,9 @@ SDDM_SESSION = Path('/usr/share/xsessions/linuxbr-initial-setup.desktop')
 SESSION_TEMPLATE = Path('/usr/share/linuxbr/initial-setup/sddm.desktop')
 KEYBOARD_DEFAULTS = Path('/etc/default/keyboard')
 KEYBOARD_XORG = Path('/etc/X11/xorg.conf.d/00-keyboard.conf')
+HOSTNAME_FILE = Path('/etc/hostname')
+HOSTS_FILE = Path('/etc/hosts')
+MACHINE_ID_FILE = Path('/etc/machine-id')
 SSSD_CONFIG = Path('/etc/sssd/sssd.conf')
 SETUP_USER = 'linuxbr-setup'
 SETUP_HOME = Path('/var/lib/linuxbr/setup-user')
@@ -43,6 +49,10 @@ NETWORK_PATH = '/org/freedesktop/NetworkManager'
 DISCOVERY = 'https://linuxbr.homedeveloper.com.br/.well-known/linuxbr-webapps'
 GEO_TIMEZONE = 'https://worldtimeapi.org/api/ip'
 LOCAL_NAME = re.compile(r'[a-z][a-z0-9_-]{0,31}')
+DEVICE_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+HOSTS_MARKER = '# Nome do computador gerenciado pelo Linux BR'
+SYSTEM_CA_FILE = Path('/etc/ssl/certs/ca-certificates.crt')
+WIFI_CA_LIMIT = 24 * 1024
 
 
 def command(argv, message, *, data=None, timeout=35):
@@ -75,6 +85,65 @@ def sync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def read_optional(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def suggested_device_name():
+    existing = (read_optional(HOSTNAME_FILE) or b'').decode('ascii', 'replace').strip().lower()
+    if DEVICE_NAME.fullmatch(existing) and existing != 'localhost' and not existing.isdigit():
+        return existing
+    machine = (read_optional(MACHINE_ID_FILE) or b'').strip()
+    if re.fullmatch(rb'[0-9a-f]{32}', machine):
+        return 'linuxbr-' + hashlib.sha256(machine).hexdigest()[:8]
+    return 'linuxbr'
+
+
+def checked_device_name(value):
+    if not isinstance(value, str):
+        raise ValueError('Informe o nome do computador.')
+    name = value.strip().lower()
+    if not DEVICE_NAME.fullmatch(name) or name == 'localhost' or name.isdigit():
+        raise ValueError('Use letras, números ou hífens em um nome de até 63 caracteres. Comece e termine com letra ou número.')
+    return name
+
+
+def set_device_name(name):
+    hosts = HOSTS_FILE.resolve()
+    previous_hosts = read_optional(hosts)
+    mode = stat.S_IMODE(hosts.stat().st_mode) if previous_hosts is not None else 0o644
+    previous_static = (read_optional(HOSTNAME_FILE) or b'').decode('utf-8', 'replace').strip()
+    previous_runtime = socket.gethostname()
+    rows = [row for row in (previous_hosts or b'').splitlines() if not row.endswith(HOSTS_MARKER.encode())]
+    for row in rows:
+        columns = row.partition(b'#')[0].lower().split()
+        if name.encode() in columns[1:] and columns[0] != b'127.0.1.1':
+            raise ValueError('Esse nome já está associado a outro endereço no arquivo de hosts. Escolha outro nome.')
+    rows.append(f'127.0.1.1\t{name}\t{HOSTS_MARKER}'.encode())
+    atomic_write(hosts, b'\n'.join(rows) + b'\n', mode)
+    try:
+        command(['/usr/bin/hostnamectl', '--static', '--transient', 'set-hostname', name],
+                'Não foi possível aplicar o nome do computador.')
+        entry = command(['/usr/bin/getent', '-s', 'files', 'hosts', name],
+                        'Não foi possível verificar a resolução local do nome.')
+        if (socket.gethostname() != name or
+                not any(row.split()[:1] == [b'127.0.1.1'] for row in entry.splitlines())):
+            raise ValueError('O nome informado não está ativo ou não foi resolvido no endereço local.')
+    except ValueError:
+        if previous_hosts is None:
+            hosts.unlink(missing_ok=True)
+        else:
+            atomic_write(hosts, previous_hosts, mode)
+        command(['/usr/bin/hostnamectl', '--static', 'set-hostname', previous_static],
+                'Não foi possível restaurar o nome persistente anterior.')
+        command(['/usr/bin/hostnamectl', '--transient', 'set-hostname', previous_runtime],
+                'Não foi possível restaurar o nome em uso anteriormente.')
+        raise
 
 
 def read_https(address):
@@ -196,7 +265,8 @@ class State:
         if isinstance(checks, dict) and checks.get('schema') == 1:
             result = {key: checks[key] for key in ('keyboard', 'touchpad', 'audio', 'video')
                       if key in checks and (checks[key] is None or isinstance(checks[key], bool))}
-        return {'state': self.data, 'next': self.next, 'live_checks': result}
+        return {'state': self.data, 'next': self.next, 'live_checks': result,
+                'suggested_device_name': suggested_device_name()}
 
     def complete(self):
         if self.next != len(STEPS):
@@ -226,6 +296,8 @@ def access_point(dbus, bus, device, path):
         key = 'wpa-psk'
     elif security & 0x0400:
         key = 'sae'
+    elif security & 0x0200:
+        key = 'wpa-eap'
     elif not int(data['Flags']) & 1:
         key = ''
     else:
@@ -271,7 +343,48 @@ def networks(rescan=False):
             'internet': internet, 'status': status}
 
 
-def connect_wifi(device, path, password):
+def wifi_ca(value):
+    try:
+        certificate = base64.b64decode(value, validate=True)
+        if not certificate or len(certificate) > WIFI_CA_LIMIT:
+            raise ValueError
+        if certificate.startswith(b'-----BEGIN CERTIFICATE-----'):
+            certificate = ssl.PEM_cert_to_DER_cert(certificate.decode('ascii').strip())
+    except (TypeError, ValueError, UnicodeError, binascii.Error):
+        raise ValueError('Selecione um certificado de autoridade em formato PEM ou DER.') from None
+    invocation = ['/usr/bin/openssl', 'x509', '-inform', 'DER']
+    attributes = command(invocation + ['-noout', '-checkend', '0', '-ext', 'basicConstraints'],
+                         'O certificado da autoridade é inválido ou está vencido.', data=certificate, timeout=5)
+    if b'CA:TRUE' not in attributes:
+        raise ValueError('O certificado selecionado deve pertencer a uma autoridade certificadora.')
+    return command(invocation + ['-outform', 'DER'], 'Não foi possível ler o certificado da autoridade.',
+                   data=certificate, timeout=5)
+
+
+def enterprise_wifi(dbus, value, password):
+    if not isinstance(value, dict) or value.get('method') not in ('peap', 'ttls'):
+        raise ValueError('Escolha o método 802.1X informado pela organização.')
+    identity = checked_secret(value.get('identity'), 'o usuário da rede').strip()
+    if not identity or any(ord(character) < 32 for character in identity):
+        raise ValueError('Informe um usuário válido para a rede.')
+    server = value.get('server')
+    server = server.strip().lower() if isinstance(server, str) else ''
+    labels = server.split('.')
+    if len(server) > 253 or len(labels) < 2 or labels[-1].isdigit() or not all(
+            DEVICE_NAME.fullmatch(label) for label in labels):
+        raise ValueError('Informe o nome completo do servidor de autenticação, como radius.empresa.com.br.')
+    if value.get('ca'):
+        ca = wifi_ca(value['ca'])
+    elif SYSTEM_CA_FILE.is_file() and SYSTEM_CA_FILE.stat().st_size:
+        ca = b'file://' + os.fsencode(SYSTEM_CA_FILE) + b'\0'
+    else:
+        raise ValueError('As autoridades do sistema estão indisponíveis. Selecione o certificado da organização.')
+    return {'eap': dbus.Array([value['method']], signature='s'), 'phase2-auth': 'mschapv2',
+            'identity': identity, 'domain-match': server, 'ca-cert': dbus.ByteArray(ca),
+            'password': checked_secret(password, 'a senha da rede corporativa')}
+
+
+def connect_wifi(device, path, password, enterprise=None):
     dbus, bus, manager = network_api()
     if not isinstance(device, str) or not isinstance(path, str) or device not in manager.GetDevices(timeout=5):
         raise ValueError('Atualize a lista de redes e selecione o Wi-Fi novamente.')
@@ -289,7 +402,10 @@ def connect_wifi(device, path, password):
         return networks()
     connection = {'connection': {'type': '802-11-wireless', 'id': network['name'],
                                  'autoconnect': dbus.Boolean(True)}}
-    if network['key']:
+    if network['key'] == 'wpa-eap':
+        connection['802-11-wireless-security'] = {'key-mgmt': 'wpa-eap'}
+        connection['802-1x'] = enterprise_wifi(dbus, enterprise, password)
+    elif network['key']:
         password = checked_secret(password, 'a senha do Wi-Fi')
         connection['802-11-wireless-security'] = {'key-mgmt': network['key'], 'psk': password}
     profile = None
@@ -301,7 +417,15 @@ def connect_wifi(device, path, password):
         while time.monotonic() < deadline:
             state = int(get_properties(dbus, bus, active, NETWORK + '.Connection.Active')['State'])
             if state == 2:
-                profile_interface.Save(timeout=6)
+                if network['key'] == 'wpa-eap' and enterprise.get('ca'):
+                    # NetworkManager writes embedded CAs to the current profile's directory.
+                    # Resupply the certificate when moving the profile from /run to /etc.
+                    persistent = profile_interface.GetSettings(timeout=6)
+                    persistent['802-1x'].update({name: connection['802-1x'][name]
+                                                for name in ('ca-cert', 'password')})
+                    profile_interface.Update(persistent, timeout=6)
+                else:
+                    profile_interface.Save(timeout=6)
                 break
             if state in (3, 4):
                 raise ValueError('A ativação não foi confirmada.')
@@ -314,6 +438,8 @@ def connect_wifi(device, path, password):
                 dbus.Interface(bus.get_object(NETWORK, profile), NETWORK + '.Settings.Connection').Delete(timeout=5)
             except dbus.DBusException:
                 pass
+        if network['key'] == 'wpa-eap':
+            raise ValueError('Não foi possível autenticar a rede. Confira usuário, senha, método e certificado do servidor.') from None
         raise ValueError('Não foi possível conectar. Confira a senha, o alcance e a segurança escolhida no roteador.') from None
     return networks()
 
@@ -347,7 +473,7 @@ class Setup:
             if operation == 'networks':
                 return networks(rescan=True)
             if operation == 'wifi':
-                return connect_wifi(args.get('device'), args.get('access_point'), args.get('password'))
+                return connect_wifi(args.get('device'), args.get('access_point'), args.get('password'), args.get('enterprise'))
             if operation == 'timezones':
                 values = zones()
                 suggestion = read_https(GEO_TIMEZONE).get('timezone') if internet_available() else None
@@ -400,8 +526,18 @@ EndSection
         atomic_write(KEYBOARD_XORG, keyboard.encode(), 0o644)
         self.state.save('keyboard', layout)
 
-    def network(self, _):
-        self.state.save('network', True)
+    def network(self, args):
+        if 'device_name' not in args:
+            self.state.save('network', True)
+            return
+        name = checked_device_name(args['device_name'])
+        previous = self.state.data.get('device_name')
+        joined = self.state.data.get('ad_joined') or self.state.data.get('account', {}).get('mode') == 'ad'
+        if joined and name != (previous or suggested_device_name()):
+            raise ValueError('O computador já ingressou no domínio. Altere o nome com a equipe responsável pelo diretório.')
+        if not joined:
+            set_device_name(name)
+        self.state.write(dict(self.state.data, network=True, device_name=name))
 
     def timezone(self, args):
         zone = str(args.get('zone', '')).strip()
@@ -482,6 +618,7 @@ EndSection
                 realm = execute(dict(action='join', domain=domain, username=admin, password=secret))[0]
         except Exception:
             raise ValueError('Não foi possível verificar ou ingressar no Active Directory. Confira DNS, horário, credenciais e as permissões de ingresso.') from None
+        self.state.save('ad_joined', True)
         for pattern in realm['formats']:
             if '%U' in pattern and '@' not in login and '\\' not in login:
                 login = pattern.replace('%U', login).replace('%D', domain)

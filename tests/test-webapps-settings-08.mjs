@@ -30,7 +30,7 @@ async function request(query,options={}) {
   return {calls,status,help};
 }
 
-const targets={downloads:'chrome://settings/downloads',notifications:'chrome://settings/content/notifications',
+const targets={downloads:'chrome://settings/downloads','download-history':'chrome://downloads/',notifications:'chrome://settings/content/notifications',
   camera:'chrome://settings/content/camera',microphone:'chrome://settings/content/microphone',
   site:'chrome://settings/content/siteDetails?site=https%3A%2F%2Fexample.org'};
 for(const [section,target]of Object.entries(targets)) {
@@ -60,4 +60,4 @@ for(const options of [{noTab:true},{currentError:true},{updateError:true}]) {
 }
 const html=fs.readFileSync(new URL('settings.html',directory),'utf8');
 assert.match(html,/<html lang="pt-BR">/);assert.match(html,/role="status" tabindex="-1"/);assert.match(html,/<script src="settings.js"><\/script>/);assertions+=3;
-console.log('PASS: 5 seções nativas, '+invalidQueries.length+' solicitações inválidas, identidade da extensão e falhas acessíveis; '+assertions+' verificações.');
+console.log('PASS: '+Object.keys(targets).length+' seções nativas, '+invalidQueries.length+' solicitações inválidas, identidade da extensão e falhas acessíveis; '+assertions+' verificações.');

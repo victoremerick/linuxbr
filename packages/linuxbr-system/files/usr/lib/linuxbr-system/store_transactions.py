@@ -270,6 +270,12 @@ class PackageKit:
         emit('confirmation',packages=plan,target=identifier,action=action,preflight=getattr(self,'preflight',None))
         if sys.stdin.readline().strip()!='approve':
             raise ValueError('Operação recusada. Nenhum pacote foi alterado por esta etapa.')
+        if action == 'update':
+            from snapshot_service import require_update_conditions
+            try:
+                require_update_conditions()
+            except (OSError, ValueError) as error:
+                raise OperationStopped(str(error)) from error
         emit('output',text='Aguardando autorização nativa e gerenciador de pacotes…\n')
         self.transaction(method,signature,arguments(1<<1))
 

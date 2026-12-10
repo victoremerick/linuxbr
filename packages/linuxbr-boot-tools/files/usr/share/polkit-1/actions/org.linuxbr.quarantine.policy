@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Linux BR</vendor>
+  <action id="org.linuxbr.quarantine.status">
+    <description>Consultar o isolamento deste computador</description>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_quarantine.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">status</annotate>
+  </action>
+  <action id="org.linuxbr.quarantine.addresses">
+    <description>Consultar os endereços do serviço de gestão</description>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_quarantine.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">list-addresses</annotate>
+  </action>
+  <action id="org.linuxbr.quarantine.arm">
+    <description>Preparar o isolamento administrado deste computador</description>
+    <message>Autentique-se como administrador para permitir a preparação do isolamento.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_quarantine.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">arm</annotate>
+  </action>
+  <action id="org.linuxbr.quarantine.disarm">
+    <description>Desativar o isolamento administrado deste computador</description>
+    <message>Autentique-se como administrador para retirar o isolamento e sua configuração.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_quarantine.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">disarm</annotate>
+  </action>
+  <action id="org.linuxbr.quarantine.local-release">
+    <description>Encerrar localmente o isolamento atual</description>
+    <message>Autentique-se como administrador para liberar a rede deste computador.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_quarantine.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">local-release</annotate>
+  </action>
+</policyconfig>

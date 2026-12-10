@@ -140,10 +140,10 @@ def valid_icon(value):
     return True
 
 
-def bounded_tool_output(argv,limit,timeout):
+def bounded_tool_output(argv,limit,timeout,*,pass_fds=(),env=None):
     """Read one local tool with bounded output and elapsed time."""
     process=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL)
+        stderr=subprocess.DEVNULL,pass_fds=pass_fds,env=env)
     output=bytearray();deadline=time.monotonic()+timeout
     try:
         with selectors.DefaultSelector() as selector:

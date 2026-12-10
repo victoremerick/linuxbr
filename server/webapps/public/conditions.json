@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "products": [
+    {
+      "identities": ["redis", "redis-server", "redis.io", "redis.redis"],
+      "changes": [
+        {
+          "kind": "Licença",
+          "date": "2025-05-01",
+          "publisher": "Redis",
+          "summary": "O Redis 8 acrescentou a AGPLv3 como opção de licença para o código-fonte.",
+          "source": "https://redis.io/blog/agplv3/"
+        }
+      ]
+    },
+    {
+      "identities": ["terraform", "hashicorp.terraform", "terraform.io"],
+      "changes": [
+        {
+          "kind": "Licença",
+          "date": "2023-08-10",
+          "publisher": "HashiCorp",
+          "summary": "A HashiCorp anunciou a mudança da MPL 2.0 para a Business Source License 1.1 nos lançamentos futuros. A licença aplicável depende da versão.",
+          "source": "https://www.hashicorp.com/en/blog/hashicorp-adopts-business-source-license"
+        }
+      ]
+    },
+    {
+      "identities": ["bitwarden", "com.bitwarden.desktop", "bitwarden.bitwarden", "vault.bitwarden.com", "vault.bitwarden.eu", "bitwarden.com"],
+      "changes": [
+        {
+          "kind": "Cobrança",
+          "date": "2026-01-21",
+          "publisher": "Bitwarden",
+          "summary": "O anúncio atualizou os planos Premium e Families para US$ 19,80 e US$ 47,88 por ano, respectivamente, e manteve o plano básico gratuito.",
+          "source": "https://bitwarden.com/es-la/blog/bitwarden-launches-enhanced-premium-plan/"
+        }
+      ]
+    }
+  ]
+}

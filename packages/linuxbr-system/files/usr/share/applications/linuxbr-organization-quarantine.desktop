@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Isolamento de rede
+Comment=Preparar e revisar o isolamento solicitado pela organização
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/organization_quarantine_page.py
+Icon=network-offline
+Terminal=false
+Categories=Settings;System;Security;
+Keywords=isolamento;quarentena;rede;organização;firewall;

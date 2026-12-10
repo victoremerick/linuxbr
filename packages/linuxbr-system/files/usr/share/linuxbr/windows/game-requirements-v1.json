@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "games": {
+    "730": {
+      "date": "2026-11-17",
+      "drm": "Distribuição pelo cliente Steam. A ficha de requisitos inclui SteamOS e Linux com Vulkan.",
+      "anticheat": "Valve Anti-Cheat (VAC).",
+      "source": "https://store.steampowered.com/app/730/CounterStrike_2/"
+    },
+    "1172470": {
+      "date": "2026-11-17",
+      "drm": "Vínculo entre a conta Steam e a conta EA para jogar.",
+      "anticheat": "A EA informa que o jogo passou a usar o EA Javelin Anticheat em setembro de 2026. A ficha da Steam indica antitrapaça em nível de kernel.",
+      "source": "https://www.ea.com/games/apex-legends/apex-legends/news/javelin-anticheat-announcement"
+    },
+    "359550": {
+      "date": "2026-11-17",
+      "drm": "Inicializador Ubisoft Connect e conta vinculada na edição Steam.",
+      "anticheat": "A Ubisoft descreve Secure Boot, isolamento de núcleo do Windows e TPM para o modo Legend Division com R6 Shieldguard Secure Platform.",
+      "source": "https://www.ubisoft.com/en-us/game/rainbow-six/siege/news-updates/4ganHVRdfyH4WcxMwGpotZ/rainbow-six-siege-community-checkpoint-recap-core-rules-legend-division-balancing-updates-player-protection"
+    }
+  }
+}

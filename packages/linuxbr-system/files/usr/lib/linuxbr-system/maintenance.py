@@ -102,6 +102,10 @@ class MaintenancePage(QWidget):
         self.button(body, 'Abrir pontos de restauração do sistema', 'document-revert', lambda: launch(self, ['timeshift-launcher']))
         self.button(body, 'Conferir e abrir atualizações', 'system-software-update', self.open_updates)
         self.tls_check = self.button(body, 'Verificar certificado do servidor de atualizações', 'security-medium', self.verify_tls)
+        self.mirror_check = self.button(body, 'Conferir assinatura e estado dos espelhos Linux BR',
+                                        'network-server', self.verify_mirrors)
+        self.security_check = self.button(body, 'Consultar correções de segurança Debian',
+                                          'security-high', self.verify_security_updates)
         body.addWidget(text_label('Datas de backup são registros do Kup; conferir uma restauração continua sendo necessário. '
                                   'O último ponto mostrado é o último sucesso automático registrado pela proteção APT.'))
 
@@ -172,6 +176,67 @@ class MaintenancePage(QWidget):
                     records.append(address + '\nNão foi possível validar: ' + str(error))
             return '\n\n'.join(records) if records else 'Nenhuma fonte HTTPS Linux BR ativa foi encontrada.'
         self.start_job(check, lambda value: self.protection_text.setPlainText(value), self.tls_check)
+
+    def verify_mirrors(self):
+        from apt_mirror_health import mirror_health
+
+        def show(items):
+            if not items:
+                self.protection_text.setPlainText('Nenhuma fonte HTTPS Linux BR ativa foi encontrada.')
+                return
+            blocks = []
+            for item in items:
+                lines = [f"{item['url']} · {item['suite']}",
+                         'InRelease recebido' if item['available'] else 'InRelease indisponível',
+                         'Referência da distribuição · ' + item['reference']]
+                if item['signers']:
+                    lines.append('Assinatura conferida · ' + ', '.join(item['signers']))
+                if 'published_at' in item:
+                    lines.append('Publicado em · ' + date_text(item['published_at']))
+                    lines.append('Válido até · ' + date_text(item['expires_at']))
+                if item['verified']:
+                    lines.append('Tamanho e SHA-256 dos índices conferidos.')
+                    if 'same_indexes' not in item:
+                        lines.append('Comparação indisponível porque a referência não passou na conferência.')
+                    elif item['same_indexes']:
+                        lines.append('Os índices correspondem à referência.')
+                    else:
+                        seconds = item['seconds_behind']
+                        if not seconds:
+                            lines.append('Índices diferentes com a mesma data de publicação da referência.')
+                        else:
+                            trend = 'atrás' if seconds > 0 else 'à frente'
+                            lines.append(f'Índices diferentes · {abs(seconds)} s {trend} da referência.')
+                else:
+                    lines.append(item['error'])
+                blocks.append('\n'.join(lines))
+            self.protection_text.setPlainText('\n\n'.join(blocks))
+
+        self.start_job(lambda *_: mirror_health(), show, self.mirror_check)
+
+    def verify_security_updates(self):
+        from debian_security_updates import check_security_updates
+
+        def show(result):
+            available = sum(bool(item['corrected_candidate']) for item in result['rows'])
+            lines = ['CORREÇÕES DE SEGURANÇA DEBIAN', 'Consulta · ' + date_text(result['checked_at']),
+                     f'{result["matched"]} pacotes-fonte comparados ao Debian Security Tracker. '
+                     f'{available} avisos com versão candidata corrigida entre {len(result["rows"])} avisos aplicáveis.',
+                     'A comparação considera versões fonte Debian. Atualizações das fontes Linux BR '
+                     'continuam na seção Atualizações.']
+            for item in result['rows']:
+                origin = '' if item['known_debian'] else ' · origem da instalação indisponível no índice atual'
+                candidate = item['corrected_candidate'] or 'Sem candidata Debian autenticada com a correção'
+                lines += ['', f"{item['name']} · {item['advisory']}",
+                          f"Instalada · {item['installed']} ({item['source']} {item['installed_source']}){origin}",
+                          f"Correção no pacote-fonte · {item['fixed_source']}",
+                          f'Candidata APT · {candidate}',
+                          'https://security-tracker.debian.org/tracker/' + item['advisory']]
+            if not result['rows']:
+                lines.append('Nenhuma correção Debian aplicável encontrada nesta consulta.')
+            self.protection_text.setPlainText('\n'.join(lines))
+
+        self.start_job(lambda *_: check_security_updates(), show, self.security_check)
 
     def build_diagnostics(self):
         body = self.page('Resolver um problema')

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Regras das janelas
+Comment=Ajuste visibilidade, tamanho mínimo e foco dos seus aplicativos
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_window_rules.py
+Icon=preferences-system-windows
+Categories=Settings;DesktopSettings;
+Keywords=janela;acima;tamanho;foco;KWin;
+Terminal=false
+StartupNotify=true

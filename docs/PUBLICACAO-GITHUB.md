@@ -49,6 +49,14 @@ Publica `SHA256SUMS` para os arquivos enviados e `ORIGINAL-SHA256SUMS` para o
 arquivo completo, acrescentando às notas os comandos para reunir as partes em
 Linux e PowerShell. O usuário deve reunir a ISO antes de gravar o pendrive.
 
+Use `--signing-fingerprint <impressão-digital>` quando a chave de publicação
+estiver disponível no GnuPG do ambiente. O utilitário assina os dois manifestos
+antes de criar o rascunho e envia as assinaturas `.sig` com os artefatos. Divulgue
+a impressão digital da chave pública por um canal conhecido. No Linux BR, abra
+**Backup e recuperação → Sistema → Preparar mídia de recuperação** e selecione
+a ISO completa, `ORIGINAL-SHA256SUMS` e sua assinatura. A interface mostra a
+versão e a edição verificadas antes de solicitar o pendrive.
+
 São necessários espaço temporário equivalente ao tamanho total dos artefatos,
 mais 256 MiB de margem, conexão de upload e GitHub CLI. A compilação, a assinatura
 APT e a instalação não são executadas por esse utilitário.

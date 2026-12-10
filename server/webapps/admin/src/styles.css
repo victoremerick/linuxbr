@@ -5,4 +5,16 @@
 
 .catalog-count{color:#52697d;font-size:14px;margin-bottom:24px}
 
+.browser-pages { display: flex; justify-content: center; gap: 12px; margin-top: 24px; }
+.browser-pages button { min-height: 44px; }
+.panel details, .conditions { border: 1px solid #dce5ef; border-radius: 8px; margin: 12px 0; padding: 10px 14px; }
+.panel details summary, .conditions summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.conditions { margin-bottom: 0; padding: 8px 12px; font-size: 14px; }
+.conditions p, .publication-change p { margin: 10px 0; overflow-wrap: anywhere; }
+.publication-change { border-top: 1px solid #e5edf5; padding: 10px 0; }
+.submission { border-bottom: 1px solid #e5edf5; margin-bottom: 14px; padding: 0 0 20px; overflow-wrap: anywhere; }
+.submission h3 { margin: 14px 0 6px; }
+.submission button, .submission label { margin-top: 12px; }
+.restore { margin-top: 28px; padding-top: 12px; border-top: 1px solid #dce5ef; }
+
 .brandmark{background:transparent}.brandmark img{object-fit:contain}.public-store aside{background:#182026;color:#edf0ea;border-color:#405057}.public-store .brand small,.public-store .aside-bottom p{color:#bdc7c8}.public-store .home-link{color:#e4df91}.public-store nav button{color:#edf0ea}.public-store nav button.selected{color:#182026;background:#e4df91;border-radius:4px}.public-store main{background:#eff0e8}.public-store .eyebrow{color:#655c9a}.public-store .card{border-radius:7px;border-color:#cbd4cd;box-shadow:none}.public-store .card h2{letter-spacing:-.5px}.public-store .badge{background:#e4ebdf;color:#2c5938}.public-store .install-link{background:#182026;color:#f1f1e7;border-radius:4px}.public-store .install-link:hover{background:#34454d}.public-store .toolbar{flex-wrap:wrap}.public-store .catalog-count{color:#526168}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Linha Braille
+Comment=Detecte a linha e teste a leitura, os idiomas e os comandos
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_braille.py
+Icon=preferences-desktop-accessibility
+Categories=Settings;Accessibility;
+Keywords=braille;linha;leitor;pontos;acessibilidade;
+Terminal=false
+StartupNotify=true

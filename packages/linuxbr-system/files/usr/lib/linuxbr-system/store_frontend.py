@@ -5,8 +5,9 @@ import json
 import os
 from pathlib import Path
 import sys
-from PyQt6.QtCore import Qt,QSize,QTimer,QProcess
-from PyQt6.QtGui import QIcon,QFont,QFontMetrics,QKeySequence,QShortcut
+from urllib.parse import urlencode
+from PyQt6.QtCore import Qt,QSize,QTimer,QProcess,QSignalBlocker,QMimeDatabase,QUrl
+from PyQt6.QtGui import QIcon,QFont,QFontMetrics,QKeySequence,QShortcut,QDesktopServices
 from PyQt6.QtWidgets import (QApplication,QDialog,QDialogButtonBox,QFileDialog,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QListWidget,
     QListWidgetItem,QStackedWidget,QSplitter,QPushButton,QCheckBox,QFormLayout,QMessageBox,QStyledItemDelegate,QStyleOptionViewItem,QStyle,QSizePolicy,QInputDialog)
 from store import Window as OperationsWindow
@@ -17,6 +18,11 @@ import store_discovery
 import store_repository
 import store_optional
 import store_products
+import store_browse as browse
+import store_mime
+import store_conditions
+from store_browse_ui import BrowseUI
+from store_library_ui import LibraryUI
 from store_source_page import Sources
 from desktop_jobs import Query,Command
 from firmware_page import Firmware
@@ -32,8 +38,8 @@ class CardDelegate(QStyledItemDelegate):
         (style.widget.style() if style.widget else QApplication.style()).drawControl(QStyle.ControlElement.CE_ItemViewItem,style,painter,style.widget)
 
 
-class Window(OperationsWindow):
-    def __init__(self):
+class Window(BrowseUI, LibraryUI, OperationsWindow):
+    def __init__(self, initial_mime=''):
         from desktop_theme import initialize
         initialize()
         self.ready=False;self.queries=set();self.repository_cache={};self.repository_errors={};self.requested=set();self.only_favorites=False;self.dialogs=[];self.metadata_cache={};self.metadata_requested=set()
@@ -44,6 +50,15 @@ class Window(OperationsWindow):
         self.optional_query = None
         self.pending_installs = {}
         self.comparison_entries = {}
+        self.activity = browse.PrivateActivity()
+        self.wishes = {}
+        self.page_positions = {}
+        self.last_browse_context = None
+        self.result_page = 0
+        self.page_changed = False
+        self.active_search = None
+        self.new_results = set()
+        self.mime_type = ''
         self.preferences_path=Path(os.environ.get('XDG_CONFIG_HOME',str(Path.home()/'.config')))/'linuxbr/store.json'
         try:self.preferences=json.loads(self.preferences_path.read_text())
         except (OSError,ValueError):self.preferences={}
@@ -51,7 +66,8 @@ class Window(OperationsWindow):
         self.favorites={v for v in self.preferences.get('favorites',[]) if isinstance(v,str)} if isinstance(self.preferences.get('favorites',[]),list) else set();super().__init__()
         self.base_entries=self.entries+catalog_sources.entries();self.entries=self.base_entries;self.resize(1180,680)
         for category in sorted({item['category'] for item in self.base_entries}
-                               | {'Fontes configuradas', 'Ferramentas de terminal', store_discovery.CATEGORY}):
+                               | {'Fontes configuradas', 'Ferramentas de terminal', store_discovery.CATEGORY}
+                               | set(store_discovery.CATEGORY_NAMES)):
             if self.category.findData(category)<0:self.category.addItem(category,category)
         self.search_timer=QTimer(self);self.search_timer.setSingleShot(True);self.search_timer.setInterval(450);self.search_timer.timeout.connect(self.start_repository_search)
         old=self.takeCentralWidget();splitter=old.findChild(QSplitter);main=QWidget();self.setCentralWidget(main);layout=QHBoxLayout(main);layout.setContentsMargins(0,0,0,0);layout.setSpacing(0)
@@ -63,9 +79,10 @@ class Window(OperationsWindow):
         right=QWidget();body=QVBoxLayout(right);body.setContentsMargins(24,20,24,16);body.setSpacing(12);layout.addWidget(right,1)
         self.hero=QLabel('Encontre seu próximo aplicativo\nProgramas Linux, sites com janela própria e opções para Windows.');self.hero.setFont(title_font);self.hero.setWordWrap(True);self.hero.setMinimumHeight(96);self.hero.setStyleSheet('font-weight:600;padding:20px;border-radius:12px;color:white;background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #095ba7,stop:1 #267d94);');body.addWidget(self.hero)
         filters=QHBoxLayout();self.query.setPlaceholderText('Pesquisar aplicativos, sites e programas…');self.query.setMinimumHeight(38);filters.addWidget(self.query,1);filters.addWidget(self.kind);filters.addWidget(self.category);body.addLayout(filters)
-        for control in (self.kind,self.category):
+        self.setup_browse(filters, body)
+        for control in (self.kind,self.category,self.package_format):
             control.setSizeAdjustPolicy(control.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            control.setMinimumContentsLength(16 if control is self.category else 10)
+            control.setMinimumContentsLength(16 if control in (self.category, self.package_format) else 10)
             for index in range(control.count()):control.setItemData(index,control.itemText(index),Qt.ItemDataRole.ToolTipRole)
             control.setToolTip(control.currentText());control.currentTextChanged.connect(control.setToolTip)
         self.repository_note=QLabel();self.repository_note.setWordWrap(True);self.repository_note.setTextFormat(Qt.TextFormat.PlainText)
@@ -91,6 +108,16 @@ class Window(OperationsWindow):
         comparison.addWidget(self.compare_show)
         self.detail_layout.insertLayout(3, comparison)
         self.license_button=QPushButton(QIcon.fromTheme('text-x-generic'),'Ler licenças do pacote');self.license_button.clicked.connect(self.show_license);self.detail_layout.insertWidget(self.detail_layout.count()-1,self.license_button)
+        self.wish = QPushButton(QIcon.fromTheme('bookmark-new'), 'Adicionar à lista de desejos…')
+        self.wish.clicked.connect(self.edit_wish)
+        self.detail_layout.insertWidget(self.detail_layout.count() - 1, self.wish)
+        self.conditions = QPushButton(QIcon.fromTheme('document-properties'), 'Mudanças de licença e cobrança…')
+        self.conditions.clicked.connect(self.show_conditions)
+        self.detail_layout.insertWidget(self.detail_layout.count() - 1, self.conditions)
+        self.correct_record = QPushButton(QIcon.fromTheme('document-edit'), 'Sugerir correção da ficha…')
+        self.correct_record.clicked.connect(self.suggest_correction)
+        self.detail_layout.insertWidget(self.detail_layout.count() - 1, self.correct_record)
+        self.setup_library(self.library_action_layout)
         detail_area=splitter.widget(1);panel=QWidget();splitter.replaceWidget(1,panel);detail=QVBoxLayout(panel);detail.setContentsMargins(8,4,0,0);detail.setSpacing(10)
         for widget in (self.heading,self.primary,self.manage_native,self.manage_windows,self.new_session,self.installer):
             self.detail_layout.removeWidget(widget);detail.addWidget(widget)
@@ -134,11 +161,20 @@ class Window(OperationsWindow):
         refresh=QPushButton(QIcon.fromTheme('view-refresh'),'Atualizar catálogo');refresh.clicked.connect(self.reload_catalog);footer.addWidget(refresh);body.addLayout(footer)
         self.links={}
         for caption,icon,data in [('Início','go-home',('catalog','')),('Biblioteca','applications-all',('installed','')),('Favoritos','rating',('favorites','')),('Downloads e histórico','folder-download',('downloads','')),('Atualizações','system-software-update',('updates','')),('Revisões de webapps','internet-web-browser',('web-updates','')),('Firmware','preferences-devices-cpu',('firmware','')),('Fontes','network-server',('sources','')),('Configurações','configure',('preferences',''))]:self.nav_item(caption,icon,data)
+        self.nav_item('Lista de desejos', 'bookmarks-organize', ('wishlist', ''))
+        if initial_mime:
+            self.mime_type = initial_mime
+            self.nav_item('Abrir tipo de arquivo', 'document-open', ('mime', ''))
         self.nav_item(store_discovery.CATEGORY, 'system-search', ('discovery', store_discovery.CATEGORY))
         for name, (icon, _) in store_collections.COLLECTIONS.items():
             self.nav_item('Coleção · ' + name, icon, ('collection', name))
         for category in sorted({item['category'] for item in self.base_entries}):self.nav_item(category,category_icon(category),('category',category))
-        self.navigation.currentItemChanged.connect(self.navigate);old.deleteLater();self.ready=True;self.navigation.setCurrentRow(0);self.refresh()
+        self.navigation.currentItemChanged.connect(self.navigate)
+        old.deleteLater()
+        self.ready = True
+        self.navigation.setCurrentItem(self.links['mime:' if initial_mime else 'catalog:'])
+        if not initial_mime:
+            QTimer.singleShot(300, self.notify_wishes)
 
     def nav_item(self,caption,icon,data):
         height=self.fontMetrics().boundingRect(0,0,max(100,self.navigation_side.width()-76),2000,int(Qt.TextFlag.TextWordWrap),caption).height()+20
@@ -155,21 +191,33 @@ class Window(OperationsWindow):
         if not item:return
         key,category=item.data(Qt.ItemDataRole.UserRole);self.only_favorites=key=='favorites'
         self.collection = category if key == 'collection' else None
+        self.search_actions.setVisible(key not in ('sources','preferences','firmware','web-updates'))
+        self.library_actions.setVisible(key == 'installed')
         for button in self.portable_buttons:
             button.setVisible(key == 'installed')
         if key in ('sources','preferences','firmware','web-updates'):
+            self.capture_page()
             self.pages.setCurrentIndex({'sources':1,'preferences':2,'firmware':3,'web-updates':4}[key]);self.hero.setText(item.text());self.query.setEnabled(False);self.kind.setEnabled(False);self.category.setEnabled(False)
+            self.package_format.setEnabled(False)
+            for control in self.page_controls:
+                control.hide()
             if key=='sources':self.sources.refresh()
             if key=='web-updates':self.web_updates.refresh()
             return
-        self.pages.setCurrentIndex(0);self.query.setEnabled(True);self.kind.setEnabled(True);self.category.setEnabled(True);self.view.setCurrentIndex(1 if key=='installed' else 0)
-        self.category.setCurrentIndex(max(0,self.category.findData(category)));self.hero.setText({'installed':'Sua biblioteca\nAplicativos deste computador, programas Windows e perfis web.', 'favorites':'Seus favoritos\nAcesse os aplicativos que você marcou.', 'discovery':'Catálogo ampliado\nPesquise programas Linux, aplicativos Windows e webapps por nome.'}.get(key,'Encontre seu próximo aplicativo\nEscolha uma categoria ou pesquise nas fontes configuradas.'))
+        self.pages.setCurrentIndex(0);self.query.setEnabled(True);self.kind.setEnabled(True);self.category.setEnabled(True)
+        self.package_format.setEnabled(True)
+        blockers = [QSignalBlocker(control) for control in (self.view, self.category, self.query)]
+        self.view.setCurrentIndex(1 if key=='installed' else 0)
+        self.category.setCurrentIndex(max(0,self.category.findData(category)));self.hero.setText({'installed':'Sua biblioteca\nAplicativos deste computador, programas Windows e perfis web.', 'favorites':'Seus favoritos\nAcesse os aplicativos que você marcou.', 'wishlist':'Sua lista de desejos\nAs preferências e os avisos ficam neste computador.', 'discovery':'Catálogo ampliado\nPesquise programas Linux, aplicativos Windows e webapps por nome.'}.get(key,'Encontre seu próximo aplicativo\nEscolha uma categoria ou pesquise nas fontes configuradas.'))
         if key == 'discovery':
             self.query.setFocus()
             reviewed = store_discovery.snapshot_date()
             if reviewed:
                 self.hero.setText('Catálogo ampliado\nConsulta offline de ' + reviewed +
                                   ' · instalações e sites podem exigir internet.')
+        if key == 'mime':
+            self.hero.setText(f'Aplicativos para este tipo de arquivo\n{self.mime_type}')
+            self.query.clear()
         if self.collection:
             self.category.setCurrentIndex(0)
             self.category.setEnabled(False)
@@ -177,6 +225,8 @@ class Window(OperationsWindow):
             self.hero.setText(item.text() + '\nAbra a ficha para revisar o aplicativo e escolher a instalação.')
         if key in ('updates','downloads'):
             self.open_updates() if key=='updates' else self.downloads()
+        del blockers
+        self.refresh()
         if key == 'installed':
             self.query_optional_inventory()
         self.refresh()
@@ -347,30 +397,71 @@ class Window(OperationsWindow):
             except (OSError, ValueError) as error:
                 QMessageBox.warning(self, 'Lista de aplicativos', str(error))
 
-    def refresh(self):
-        if not getattr(self,'ready',False):return super().refresh()
-        query=self.query.text().strip();extra=self.repository_cache.get(query,[])
+    def refresh(self, *_):
+        if not getattr(self,'ready',False):return
+        if self.pages.currentIndex() != 0:
+            return
+        context = self.browse_context()
+        section, query, kind, package_format, category = context
+        if self.active_search and context != self.active_search[1]:
+            self.active_search = None
+            self.new_results.clear()
+            self.seen_action.setEnabled(False)
+        if context != self.last_browse_context:
+            self.capture_page()
+            self.result_page, previous, scroll = self.page_positions.get(context, (0, None, 0))
+        elif self.page_changed:
+            previous, scroll = None, 0
+        else:
+            previous, scroll = self.selected(), self.results.verticalScrollBar().value()
+        self.last_browse_context = context
+        self.page_changed = False
+        extra=self.repository_cache.get(query,[])
         installed = self.view.currentData() == 'installed'
         optional = self.optional_entries if installed else extra
         self.entries = self.base_entries + [item for item in optional
             if not item.get('optional_target') or store_optional.enabled(item['optional_target']['manager'])]
-        category = self.category.currentData()
-        discovery_only = category == store_discovery.CATEGORY
+        discovery_only = section == 'discovery' or category == store_discovery.CATEGORY
+        wanted_ids = None
+        use_discovery = False
         if self.collection:
             self.entries = store_collections.entries_for(self.base_entries, self.collection)
-        elif not installed and not self.only_favorites and category in (None, '', store_discovery.CATEGORY):
-            kind = self.kind.currentData() or ''
-            discovered = store_discovery.search(query, kind)
-            self.entries = list(discovered) if discovery_only else store_discovery.merge(self.entries, discovered)
-        if self.only_favorites:self.entries=[entry for entry in self.entries if entry['id'] in self.favorites]
+        elif section == 'mime':
+            self.entries = store_mime.suggestions(self.mime_type, self.base_entries)
+        elif section == 'wishlist':
+            self.read_wishes()
+            wanted_ids = {record['id'] for record in self.wishes.values()}
+            self.entries = list(self.base_entries)
+            try:
+                self.entries += self.appimages.entries()
+            except (OSError, ValueError):
+                pass
+            self.entries += self.missing_wishes(self.entries)
+            use_discovery = True
+        elif self.only_favorites:
+            wanted_ids = self.favorites
+        elif installed:
+            self.entries = backend.installed_entries(self.entries)
+            try:
+                self.entries += self.appimages.entries()
+            except (OSError, ValueError):
+                pass
+        else:
+            use_discovery = bool(discovery_only or kind or package_format or category or len(query) >= 2)
         if not installed and not discovery_only:
             self.entries = store_collections.with_equivalents(self.entries, query)
-        super().refresh()
-        local_only = discovery_only or self.collection is not None
+        local, external = browse.result_set(self.entries, (query, kind, package_format, category),
+                                            discovery_only and section != 'wishlist', use_discovery, wanted_ids)
+        count = len(local) + len(external)
+        self.result_page = max(0, min(self.result_page, browse.pages(count) - 1))
+        super().refresh(matches=browse.page(local, external, self.result_page), previous=previous, scroll=scroll)
+        self.show_page(count)
+        local_only = discovery_only or self.collection is not None or section in ('wishlist', 'mime')
         errors = [] if local_only else self.optional_errors if installed else self.repository_errors.get(query,[])
         status = ' · consultando fontes…' if not local_only and query in self.requested else ' · consulta incompleta' if errors else ''
-        count = self.results.count()
-        self.count.setText(f'{count} ' + ('resultado' if count == 1 else 'resultados') + status)
+        new = len(self.new_results)
+        self.count.setText(f'{count:,} '.replace(',', '.') + ('resultado' if count == 1 else 'resultados') +
+                           (f' · {new} novos' if new else '') + status)
         self.count.setToolTip('\n'.join(errors));self.retry_search.setVisible(bool(errors));self.retry_search.setEnabled(query not in self.requested)
         self.repository_note.setText(' '.join(errors));self.repository_note.setVisible(bool(errors))
         card_width=max(228,min(420,self.fontMetrics().horizontalAdvance('Aplicativos e programas')+48))
@@ -382,15 +473,17 @@ class Window(OperationsWindow):
             badge = QLabel(store_optional.PROVIDERS[target['manager']][0] if target else
                            badge_text or {'linux':'Linux','web':'Web','windows':'Windows'}[entry['kind']])
             header.addWidget(badge);body.addLayout(header)
-            name=QLabel(entry['name']);name.setTextFormat(Qt.TextFormat.PlainText);name.setWordWrap(True);name.setStyleSheet('font-weight:600;');body.addWidget(name);label=QLabel(entry['category']);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);body.addWidget(label);body.addStretch();item.setToolTip(entry['name']+'\n'+entry['description']);self.results.setItemWidget(item,card)
+            name=QLabel(entry['name']);name.setTextFormat(Qt.TextFormat.PlainText);name.setWordWrap(True);name.setStyleSheet('font-weight:600;');body.addWidget(name);label=QLabel(('Novo · ' if entry['id'] in self.new_results else '') + entry['category']);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);body.addWidget(label);body.addStretch();item.setToolTip(entry['name']+'\n'+entry['description']);self.results.setItemWidget(item,card)
             card_height=max(card_height,body.totalHeightForWidth(card_width))
         for index in range(self.results.count()):self.results.item(index).setSizeHint(QSize(card_width,card_height))
         self.results.setGridSize(QSize(card_width+10,card_height+10))
+        self.results.doItemsLayout()
+        self.results.verticalScrollBar().setValue(scroll)
         if 2<=len(query)<=100 and not installed and not local_only and not self.only_favorites and query not in self.repository_cache and query not in self.requested:self.search_timer.start()
 
     def start_repository_search(self):
         query=self.query.text().strip()
-        if self.collection or self.category.currentData() == store_discovery.CATEGORY:return
+        if self.collection or self.browse_context()[0] in ('discovery', 'wishlist', 'mime') or self.category.currentData() == store_discovery.CATEGORY:return
         if len(self.queries)>=2:self.search_timer.start();return
         if query in self.requested or query in self.repository_cache or len(query)<2:return
         epoch = self.optional_epoch
@@ -419,6 +512,11 @@ class Window(OperationsWindow):
         super().select(*args)
         if not getattr(self,'ready',False):return
         item=self.selected();self.favorite.setVisible(bool(item));self.favorite.setText('Remover favorito' if item and item['id'] in self.favorites else 'Favoritar')
+        self.wish.setVisible(bool(item))
+        self.wish.setText('Editar na lista de desejos…' if item and browse.identity(item) in self.wishes
+                          else 'Adicionar à lista de desejos…')
+        self.conditions.setVisible(bool(store_conditions.changes(item)))
+        self.correct_record.setVisible(store_conditions.correctable(item))
         self.product_formats.setVisible(bool(store_products.key(item)))
         self.stage_install.setVisible(bool(item and item.get('kind') == 'linux'))
         self.compare_pick.setEnabled(bool(item) and (item['id'] in self.comparison_entries or len(self.comparison_entries) < 3))
@@ -431,7 +529,7 @@ class Window(OperationsWindow):
             self.show_metadata(self.metadata_for(item))
             if item['kind'] != 'web':
                 self.website.hide()
-                self.primary.setText('Consultar manifesto WinGet' if item['kind'] == 'windows' else 'Consultar fonte do pacote')
+                self.primary.setText('Consultar manifesto ' + item['discovery_provider'] if item['kind'] == 'windows' else 'Consultar fonte do pacote')
                 self.primary.setIcon(QIcon.fromTheme('internet-web-browser'))
             if item['kind'] == 'linux':
                 self.manage_native.hide()
@@ -452,10 +550,24 @@ class Window(OperationsWindow):
             self.primary.setToolTip(self.primary.text());self.primary.setText('Baixar instalador…')
         details=self.metadata_cache.get(item['id'],{}) if item else {};self.license_button.setVisible(bool(details.get('copyright_file')))
         if details:self.show_metadata(details)
-        if not item:self.description.setText('Tente outro nome, finalidade ou categoria. Para pesquisar nas fontes, digite pelo menos dois caracteres.')
+        self.select_library(item)
+        if item and item.get('missing_wish'):
+            for button in (self.primary, self.website, self.manage_native, self.stage_install, self.installer,
+                           self.favorite, self.product_formats, self.migrate, self.compatibility):
+                button.hide()
+        if not item:
+            message = ('Ainda não há aplicativos associados a este tipo no catálogo local.'
+                       if self.mime_type and self.browse_context()[0] == 'mime'
+                       else 'Tente outro nome, finalidade ou categoria.')
+            self.description.setText(message)
 
     def activate(self):
         item = self.selected()
+        if item and item.get('missing_wish'):
+            return
+        if item and item.get('appimage_id'):
+            self.library_task('Abrir AppImage', lambda: self.appimages.launch(item['appimage_id']), lambda _: None)
+            return
         if item and item.get('lifecycle') and not item.get('optional_target'):
             self.open_source()
             return
@@ -547,6 +659,7 @@ class Window(OperationsWindow):
         note.setWordWrap(True)
         body.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText('Fechar')
         buttons.rejected.connect(dialog.reject)
         website = buttons.addButton('Consultar origem', QDialogButtonBox.ButtonRole.ActionRole)
         website.setEnabled(bool(rows))
@@ -669,11 +782,17 @@ class Window(OperationsWindow):
         self.update_install_queue()
 
     def metadata_for(self,item):
+        if item.get('missing_wish'):
+            return dict(type=backend.KINDS[item['kind']], origin=item['source'], version='Indisponível', size='Indisponível')
+        if item.get('appimage_id'):
+            return dict(type='Linux · AppImage', origin=item['source'], version=item['appimage_version'],
+                        size=f"{item['appimage_size'] / (1024 ** 2):.1f} MiB")
         provider = item.get('discovery_provider')
         if provider:
+            from store_format_tests import discovery_assessment
             return dict(type=backend.KINDS[item['kind']], origin=provider,
                         version='Consulte a fonte', size='Consulte a fonte',
-                        compatibility='Não testado no Linux BR')
+                        compatibility=discovery_assessment(item))
         identifier=item['id'];basic=dict(type=backend.KINDS[item['kind']],origin=item.get('source','Não informada'),version='Consultando metadados locais…',size='Consultando metadados locais…')
         if identifier in self.metadata_cache:return self.metadata_cache[identifier]
         if self.ready and identifier not in self.metadata_requested:
@@ -701,6 +820,43 @@ class Window(OperationsWindow):
             dialog=QDialog(self);dialog.setWindowTitle('Licenças de '+item['name']);dialog.resize(800,600);body=QVBoxLayout(dialog);view=QPlainTextEdit(text);view.setReadOnly(True);body.addWidget(view);buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close);buttons.rejected.connect(dialog.reject);body.addWidget(buttons);dialog.exec()
         except (OSError,ValueError) as error:QMessageBox.warning(self,'Licença não disponível',str(error))
 
+    def show_conditions(self):
+        item = self.selected()
+        changes = store_conditions.changes(item)
+        if not changes:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Mudanças de licença e cobrança')
+        dialog.resize(500, 300)
+        layout = QVBoxLayout(dialog)
+        for row in changes:
+            heading = QLabel(f"{row['kind']} · {row['display_date']} · {row['publisher']}")
+            heading.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(heading)
+            description = QLabel(row['summary'])
+            description.setTextFormat(Qt.TextFormat.PlainText)
+            description.setWordWrap(True)
+            layout.addWidget(description)
+            link = QPushButton(QIcon.fromTheme('internet-web-browser'), f"Consultar publicação de {row['publisher']}")
+            link.clicked.connect(lambda _checked=False, source=row['source']: QDesktopServices.openUrl(QUrl(source)))
+            layout.addWidget(link)
+        layout.addStretch()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText('Fechar')
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def suggest_correction(self):
+        item = self.selected()
+        if not store_conditions.correctable(item):
+            return
+        params = urlencode(dict(corrigir='1', kind=item['kind'], name=item['name'],
+                                app=item.get('discovery_id') or item.get('signed_app') or item['id'],
+                                reference=item.get('url') or item['source']))
+        if not QDesktopServices.openUrl(QUrl('https://linuxbr.homedeveloper.com.br/loja/?' + params)):
+            QMessageBox.warning(self, 'Sugerir correção', 'Não foi possível abrir o formulário da Loja.')
+
     def refresh_icons(self):
         super().refresh_icons()
         if not getattr(self,'ready',False):return
@@ -726,6 +882,10 @@ class Window(OperationsWindow):
 
     def reload_catalog(self):
         self.base_entries=backend.catalog()+catalog_sources.entries();self.repository_cache.clear();self.repository_errors.clear()
+        store_discovery.index.cache_clear()
+        store_discovery.rows.cache_clear()
+        store_discovery.search.cache_clear()
+        store_products.discovered.cache_clear()
         current=self.category.currentData();self.category.blockSignals(True)
         for index in range(self.navigation.count()-1,-1,-1):
             item=self.navigation.item(index);kind,value=item.data(Qt.ItemDataRole.UserRole)
@@ -734,6 +894,7 @@ class Window(OperationsWindow):
             if self.category.findData(category)<0:self.category.addItem(category,category)
             self.nav_item(category,category_icon(category),('category',category))
         self.category.setCurrentIndex(max(0,self.category.findData(current)));self.category.blockSignals(False);self.refresh()
+        self.notify_wishes()
 
     def downloads(self):
         from store_operations import Operations
@@ -760,6 +921,23 @@ def open_store_link(window, value):
             QMessageBox.information(window, 'Aplicativo não encontrado',
                 'O aplicativo não está nos catálogos habilitados deste computador. Confira e atualize as fontes da Loja. Nenhuma fonte foi adicionada pelo link.')
             return
+        if source == 'linuxbr-discovery':
+            window.navigation.setCurrentItem(window.links['discovery:' + store_discovery.CATEGORY])
+            controls = (window.query, window.kind, window.package_format, window.category)
+            blockers = [QSignalBlocker(control) for control in controls]
+            window.query.setText(entry['name'])
+            for control, value in zip(controls[1:], (entry['kind'], entry['package_format'], store_discovery.CATEGORY)):
+                control.setCurrentIndex(max(0, control.findData(value)))
+            del blockers
+            window.refresh()
+            context = window.browse_context()
+            _, found = window.snapshot(context)
+            position = next((index for index, row in enumerate(found) if browse.entry_id(row) == entry['id']), None)
+            if position is not None:
+                page, index = divmod(position, browse.PAGE_SIZE)
+                window.turn_page(page - window.result_page)
+                window.results.setCurrentRow(index)
+            return
         window.navigation.setCurrentItem(window.links['catalog:'])
         window.query.setText(entry['name'])
         for index in range(window.results.count()):
@@ -773,10 +951,33 @@ def open_store_link(window, value):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('uri',nargs='?');parser.add_argument('--installed',action='store_true');parser.add_argument('--updates',action='store_true');parser.add_argument('--sources',action='store_true');parser.add_argument('--firmware',action='store_true');parser.add_argument('--search',default='')
     parser.add_argument('--importar-lista', metavar='ARQUIVO', help='Revisar uma lista portátil de aplicativos.')
+    parser.add_argument('--abrir-appimage', metavar='ATALHO', help='Abrir um AppImage registrado na biblioteca.')
+    mime = parser.add_mutually_exclusive_group()
+    mime.add_argument('--mime', metavar='TIPO', help='Buscar aplicativos para o tipo MIME informado.')
+    mime.add_argument('--mime-do-arquivo', metavar='ARQUIVO', help='Detectar o tipo MIME no computador e buscar aplicativos.')
     args=parser.parse_args()
     app=QApplication(sys.argv);app.setDesktopFileName('linuxbr-store')
     if not QIcon.themeName():QIcon.setThemeName('breeze')
-    window=Window();window.show()
+    if args.abrir_appimage:
+        from store_appimages import AppImages
+        try:
+            AppImages().launch(args.abrir_appimage)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(None, 'Abrir AppImage', str(error))
+            sys.exit(1)
+        sys.exit(0)
+    initial_mime = args.mime or ''
+    if args.mime_do_arquivo:
+        path = Path(args.mime_do_arquivo)
+        if not path.is_file():
+            parser.error('Escolha um arquivo local existente.')
+        initial_mime = QMimeDatabase().mimeTypeForFile(str(path)).name()
+    if initial_mime:
+        try:
+            initial_mime = store_mime.normalized(initial_mime)
+        except ValueError as error:
+            parser.error(str(error))
+    window=Window(initial_mime);window.show()
     if args.search:window.query.setText(args.search)
     for flag,key in [(args.installed,'installed'),(args.updates,'updates'),(args.sources,'sources'),(args.firmware,'firmware')]:
         if flag:window.navigation.setCurrentItem(window.links[key+':'])

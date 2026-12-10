@@ -242,6 +242,13 @@ class Manager:
         if index is not None:
             if not 0<=index<len(items):raise ValueError('Adaptador não encontrado.')
             old=items[index]
+            attached_filter=old.find('filterref')
+            if attached_filter is not None and attached_filter.get('filter','').startswith('linuxbr-fw-'):
+                source=old.find('source');mac=old.find('mac')
+                changed=(spec.get('kind')!=old.get('type') or source is None or mac is None or
+                         spec.get('source')!=source.get(old.get('type')) or
+                         spec.get('mac','').lower()!=mac.get('address','').lower())
+                if remove or changed:raise ValueError('Remova o filtro do adaptador antes de alterar seu MAC, rede ou definição.')
         if remove:
             if old is None:raise ValueError('Selecione um adaptador.')
             devices.remove(old)
@@ -636,19 +643,32 @@ class Manager:
         self.editable(identifier)
         if domain.isActive():raise ValueError('Desligue a VM para alterar discos e mídias.')
         root=ET.fromstring(self.xml(identifier));devices=root.find('devices');disks=devices.findall('disk')
+        cloud=root.find('metadata/{https://linuxbr.local/vm-cloud-init}profile')
+        seed=cloud.get('target') if cloud is not None else None
+        lab=root.find('metadata/{https://linuxbr.local/vm-laboratory}lab')
         if action=='detach':
             index=int(spec['index'])
             if not 0<=index<len(disks):raise ValueError('Dispositivo não encontrado.')
+            target=disks[index].find('target')
+            if seed and target is not None and target.get('dev')==seed:
+                raise ValueError('Use Dados iniciais do convidado para retirar a mídia NoCloud.')
+            if lab is not None and disks[index].get('device')=='disk':
+                raise ValueError('Encerre o exercício para substituir as camadas do laboratório.')
             devices.remove(disks[index])
         elif action=='iso':
             path=spec.get('path','')
             if path and (not Path(path).is_absolute() or '\x00' in path):raise ValueError('Informe o caminho absoluto da ISO no hospedeiro.')
-            cd=next((disk for disk in disks if disk.get('device')=='cdrom'),None)
+            cd=next((disk for disk in disks if disk.get('device')=='cdrom' and
+                     (disk.find('target') is None or disk.find('target').get('dev')!=seed)),None)
             if cd is None:
-                cd=child(devices,'disk',type='file',device='cdrom');child(cd,'driver',name='qemu',type='raw');child(cd,'target',dev='sdd',bus='sata');child(cd,'readonly')
+                used={disk.find('target').get('dev') for disk in disks if disk.find('target') is not None}
+                target=next(('sd'+letter for letter in 'defghijklmnopqrstuvwxyz' if 'sd'+letter not in used),None)
+                if target is None:raise ValueError('Libere uma posição SATA antes de conectar a mídia.')
+                cd=child(devices,'disk',type='file',device='cdrom');child(cd,'driver',name='qemu',type='raw');child(cd,'target',dev=target,bus='sata');child(cd,'readonly')
             for source in cd.findall('source'):cd.remove(source)
             if path:child(cd,'source',file=path)
         elif action=='attach':
+            if lab is not None:raise ValueError('Adicione os discos necessários à máquina-modelo e crie o laboratório novamente.')
             if spec['pool']=='linuxbr-vm-state':raise ValueError('O armazenamento de estado não pode ser conectado como disco de uma VM.')
             pool=self.connection.storagePoolLookupByName(spec['pool']);volume=pool.storageVolLookupByName(spec['volume'])
             for other in self.connection.listAllDomains(0):

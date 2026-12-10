@@ -200,6 +200,10 @@ def import_bundle(manager,directory,pool_name,name,new_identity=True,network='')
         for node in root.findall(tag):root.remove(node)
     identifier=str(uuid.uuid4()) if new_identity else manifest['uuid'];root.find('name').text=name;root.find('uuid').text=identifier
     if root.find('genid') is not None:root.find('genid').text=str(uuid.uuid4())
+    metadata=root.find('metadata')
+    if metadata is not None:
+        for tag in ('{https://linuxbr.local/vm-laboratory}lab','{https://linuxbr.local/vm-cloud-init}profile'):
+            for record in metadata.findall(tag):metadata.remove(record)
     for label in root.findall('seclabel'):root.remove(label)
     operating=root.find('os');nvram=operating.find('nvram');loader=operating.find('loader')
     if nvram is not None or operating.get('firmware')=='efi':

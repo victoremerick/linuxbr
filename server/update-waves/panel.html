@@ -17,6 +17,7 @@
     <div class="actions">
       <label for="revisions">Revisão cadastrada</label>
       <select id="revisions"></select>
+      <button type="button" id="revision-packages" disabled>Conferir pacotes e versões</button>
       <button type="button" id="pilot">Liberar ao piloto</button>
       <button type="button" id="promote">Promover para geral</button>
       <button type="button" id="pause">Pausar</button>
@@ -24,6 +25,15 @@
       <button type="button" id="retire">Retirar revisão</button>
       <button type="button" id="refresh">Atualizar painel</button>
     </div>
+    <dialog id="package-dialog" aria-labelledby="package-title">
+      <h3 id="package-title">Pacotes da revisão</h3>
+      <p id="package-feedback" role="status"></p>
+      <div id="package-scroll" class="scroll" hidden><table>
+        <thead><tr><th>Pacote</th><th>Versão fixada</th><th>Arquitetura</th><th>SHA-256</th></tr></thead>
+        <tbody id="package-rows"></tbody>
+      </table></div>
+      <form method="dialog"><button>Fechar</button></form>
+    </dialog>
     <fieldset id="window-editor" disabled>
       <legend>Janela de manutenção</legend>
       <p id="window-summary">Selecione uma revisão cadastrada.</p>
@@ -50,9 +60,10 @@
     <label for="policies">Perfil para atribuir ao dispositivo</label>
     <select id="policies"></select>
     <div class="scroll"><table>
-      <thead><tr><th>Nome</th><th>Onda</th><th>Versão</th><th>Espaço livre</th>
+      <thead><tr><th>Nome</th><th>Onda</th><th>Edição e versão</th><th>Unidade e etiquetas</th><th>Espaço livre</th>
         <th>Reinício</th><th>Último contato</th><th>Estado na revisão ativa</th>
-        <th>Revisão confirmada</th><th>Perfil atribuído</th><th>Ações</th></tr></thead>
+        <th>Revisão confirmada</th><th>Perfil atribuído</th><th>Certificado de identidade</th>
+        <th>Isolamento de rede</th><th>Ações</th></tr></thead>
       <tbody id="devices"></tbody>
     </table></div>
     <pre id="policy-preview" hidden tabindex="0" aria-label="Simulação da política"></pre>
@@ -69,6 +80,177 @@
         <button type="button" id="policy-save">Suspender entrega</button>
         <button type="button" id="policy-cancel">Cancelar</button>
       </div>
+    </dialog>
+    <dialog id="device-metadata" aria-labelledby="device-metadata-title">
+      <h3 id="device-metadata-title">Unidade e etiquetas</h3>
+      <p id="device-metadata-name"></p>
+      <form id="device-metadata-form">
+        <div class="window-fields">
+          <label>Unidade <input id="device-site" maxlength="80"></label>
+          <label>Etiquetas separadas por vírgula <input id="device-labels" maxlength="2000"></label>
+        </div>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Salvar</button>
+          <button type="button" data-close="device-metadata">Cancelar</button></div>
+      </form>
+    </dialog>
+    <dialog id="quarantine-editor" aria-labelledby="quarantine-editor-title">
+      <h3 id="quarantine-editor-title">Solicitar isolamento</h3>
+      <p id="quarantine-device"></p>
+      <form id="quarantine-form">
+        <p>O equipamento manterá o canal de gestão. Sessões de rede e conexões de máquinas virtuais poderão ser interrompidas.</p>
+        <div class="window-fields">
+          <label>Encerrar após quantos minutos <input id="quarantine-minutes" type="number" min="5" max="240" value="30" required></label>
+          <label>Motivo <input id="quarantine-reason" minlength="5" maxlength="240" required></label>
+        </div>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Solicitar isolamento</button>
+          <button type="button" data-close="quarantine-editor">Cancelar</button></div>
+      </form>
+    </dialog>
+  </section>
+  <section aria-labelledby="fleet-title">
+    <h2 id="fleet-title">Grupos dinâmicos</h2>
+    <button type="button" id="new-fleet-group" hidden>Novo grupo</button>
+    <div class="scroll"><table>
+      <thead><tr><th>Grupo</th><th>Critérios</th><th>Equipamentos</th><th>Ações</th></tr></thead>
+      <tbody id="fleet-groups"></tbody>
+    </table></div>
+    <details><summary>Entradas e saídas recentes</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Horário</th><th>Movimento</th><th>Grupo e equipamento</th></tr></thead>
+        <tbody id="fleet-events"></tbody>
+      </table></div>
+    </details>
+    <dialog id="fleet-editor" aria-labelledby="fleet-editor-title">
+      <h3 id="fleet-editor-title">Grupo dinâmico</h3>
+      <form id="fleet-form">
+        <p>O computador precisa atender a todos os critérios preenchidos.</p>
+        <div class="window-fields">
+          <label>Nome do grupo <input id="fleet-name" required maxlength="80"></label>
+          <label>Edição <select id="fleet-edition">
+            <option value="">Qualquer edição</option><option value="desktop">Desktop</option>
+            <option value="vm-server">VM Server</option>
+          </select></label>
+          <label>Versão exata <input id="fleet-release" maxlength="80"></label>
+          <label>Unidade <input id="fleet-site" maxlength="80"></label>
+          <label>Etiquetas separadas por vírgula <input id="fleet-labels" maxlength="2000"></label>
+        </div>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Salvar grupo</button>
+          <button type="button" data-close="fleet-editor">Cancelar</button></div>
+      </form>
+    </dialog>
+  </section>
+  <section aria-labelledby="enrollment-title">
+    <h2 id="enrollment-title">Cadastro por códigos de uso único</h2>
+    <button type="button" id="new-enrollment" hidden>Emitir lote de códigos</button>
+    <div class="scroll"><table>
+      <thead><tr><th>Equipamento</th><th>Unidade</th><th>Onda</th><th>Emitido</th><th>Expiração</th>
+        <th>Estado</th><th>Ações</th></tr></thead>
+      <tbody id="enrollment-rows"></tbody>
+    </table></div>
+    <dialog id="enrollment-editor" aria-labelledby="enrollment-editor-title">
+      <h3 id="enrollment-editor-title">Emitir códigos de cadastro</h3>
+      <form id="enrollment-form">
+        <div class="window-fields">
+          <label>Unidade <input id="enrollment-site" required maxlength="80"></label>
+          <label>Onda <select id="enrollment-wave">
+            <option value="pilot">Piloto</option><option value="general">Geral</option>
+          </select></label>
+          <label>Validade em horas <input id="enrollment-hours" type="number" min="1" max="168" value="24" required></label>
+        </div>
+        <label class="control-block">Um nome de equipamento por linha
+          <textarea id="enrollment-devices" rows="5" maxlength="4096" required></textarea>
+        </label>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Emitir códigos</button>
+          <button type="button" data-close="enrollment-editor">Cancelar</button></div>
+      </form>
+    </dialog>
+    <dialog id="enrollment-secrets" aria-labelledby="enrollment-secrets-title">
+      <h3 id="enrollment-secrets-title">Códigos emitidos</h3>
+      <p>Copie os códigos agora e entregue cada um ao responsável pelo equipamento.</p>
+      <p id="enrollment-expiration"></p>
+      <label class="control-block">Equipamentos e códigos
+        <textarea id="enrollment-output" readonly rows="8" cols="64"></textarea>
+      </label>
+      <div class="actions"><button type="button" id="select-enrollment">Selecionar códigos</button>
+        <button type="button" data-close="enrollment-secrets">Fechar</button></div>
+    </dialog>
+  </section>
+  <section aria-labelledby="grants-title">
+    <h2 id="grants-title">Autorizações temporárias</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Equipamento</th><th>Conta e UID</th><th>Operação</th><th>Motivo</th>
+        <th>Autorizada por</th><th>Validade</th><th>Estado</th><th>Ações</th></tr></thead>
+      <tbody id="grant-rows"></tbody>
+    </table></div>
+    <dialog id="grant-editor" aria-labelledby="grant-editor-title">
+      <h3 id="grant-editor-title">Autorizar uma operação</h3>
+      <p id="grant-device"></p>
+      <form id="grant-form">
+        <p>Peça ao usuário o nome da conta e o UID em Autorizações temporárias do Linux BR.</p>
+        <div class="window-fields">
+          <label>Conta <input id="grant-account" maxlength="80" required></label>
+          <label>UID <input id="grant-uid" type="number" min="1000" max="2147483646" required></label>
+          <label>Operação <select id="grant-operation">
+            <option value="refresh-apt">Atualizar índices APT</option>
+            <option value="refresh-inventory">Enviar inventário à organização</option>
+          </select></label>
+          <label>Validade em minutos <input id="grant-minutes" type="number" min="1" max="60" value="15" required></label>
+        </div>
+        <label class="control-block">Motivo <input id="grant-reason" minlength="5" maxlength="240" required></label>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Autorizar</button>
+          <button type="button" data-close="grant-editor">Cancelar</button></div>
+      </form>
+    </dialog>
+  </section>
+  <section aria-labelledby="apt-key-title">
+    <h2 id="apt-key-title">Transição da chave do repositório APT</h2>
+    <p id="apt-key-summary" role="status"></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Onda</th><th>Equipamentos ativos</th><th>Com a chave nova</th>
+        <th>Com a chave nova e a anterior removida</th><th>Inventário pendente</th></tr></thead>
+      <tbody id="apt-key-groups"></tbody>
+    </table></div>
+    <div class="actions">
+      <button type="button" id="new-key-transition" hidden>Iniciar transição</button>
+      <button type="button" id="advance-key-transition" hidden></button>
+    </div>
+    <dialog id="apt-key-editor" aria-labelledby="apt-key-editor-title">
+      <h3 id="apt-key-editor-title">Chaves da transição</h3>
+      <form id="apt-key-form">
+        <div class="window-fields">
+          <label>Impressão digital da chave atual <input id="apt-key-old" required maxlength="40"></label>
+          <label>Impressão digital da chave nova <input id="apt-key-new" required maxlength="40"></label>
+          <label>Expiração da chave atual (horário local) <input id="apt-key-expires" type="datetime-local"></label>
+        </div>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Salvar transição</button>
+          <button type="button" data-close="apt-key-editor">Cancelar</button></div>
+      </form>
+    </dialog>
+  </section>
+  <section aria-labelledby="incidents-title">
+    <h2 id="incidents-title">Falhas e chamados</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Dispositivo</th><th>Revisão</th><th>Estado</th><th>Primeiro relato</th>
+        <th>Último relato</th><th>Relatos</th><th>Chamado</th><th>Ações</th></tr></thead>
+      <tbody id="incidents"></tbody>
+    </table></div>
+    <dialog id="incident-editor" aria-labelledby="incident-editor-title">
+      <h3 id="incident-editor-title">Vincular chamado interno</h3>
+      <p id="incident-context"></p>
+      <form id="incident-form">
+        <div class="window-fields">
+          <label>Identificador no sistema de chamados <input id="incident-ticket" required maxlength="120"></label>
+        </div>
+        <p class="dialog-feedback" role="status"></p>
+        <div class="actions"><button type="submit">Salvar vínculo</button>
+          <button type="button" data-close="incident-editor">Cancelar</button></div>
+      </form>
     </dialog>
   </section>
   <section aria-labelledby="diagnostics-title">

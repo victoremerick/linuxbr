@@ -371,6 +371,8 @@ def retire(flags, state):
     # After a confirmed server response, a retry can complete the local cleanup
     # even if the enrollment configuration was already moved before a restart.
     token.unlink(missing_ok=True)
+    from organization_identity import remove_local as remove_device_identity
+    remove_device_identity()
     pending.unlink()
     sync_directory(DIRECTORY)
     return dict(organization=config['organization'], device=config['device'],

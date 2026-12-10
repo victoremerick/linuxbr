@@ -1,0 +1,3 @@
+Package: linuxbr-*
+Pin: release o=LinuxBR
+Pin-Priority: 600

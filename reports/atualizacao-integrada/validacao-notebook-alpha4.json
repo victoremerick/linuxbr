@@ -1,0 +1,10 @@
+{
+  "version": "1.2.0~alpha4",
+  "componentes_conferidos": 12,
+  "atualizacao_automatica": "PASS",
+  "snapshot_somente_leitura": true,
+  "versao_no_snapshot": "1.2.0~alpha3",
+  "dns_pos_atualizacao": "PASS",
+  "integridade_apt_dpkg": "PASS",
+  "reboot_automatico": false
+}

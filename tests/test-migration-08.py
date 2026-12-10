@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'packages/linuxbr-system/files/usr/lib/linuxbr-system'))
 from migration_backend import prepare, save_report, transfer
 import migration_backend as migration
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class ImportFiles(unittest.TestCase):
@@ -58,6 +58,106 @@ class ImportFiles(unittest.TestCase):
             target.mkdir(exist_ok=True)
             with self.assertRaises(ValueError): prepare([self.source], target)
         with self.assertRaises(ValueError): prepare([self.source, self.source], self.destination)
+
+    def test_cloud_placeholders_are_reported_without_opening_their_contents(self):
+        placeholder = self.source / 'Somente on-line.docx'
+        online_directory = self.source / 'Pasta on-line'
+        placeholder.write_text('marcador')
+        online_directory.mkdir()
+        (online_directory / 'não enumerar.txt').write_text('conteúdo não disponível')
+        def ntfs_attributes(path, attribute, **_):
+            if not isinstance(path, int) and Path(path).name == placeholder.name:
+                if attribute == 'system.ntfs_reparse_data':
+                    return (0x9000201A).to_bytes(4, 'little')
+                return (0x00400400).to_bytes(4, 'big')
+            if not isinstance(path, int) and Path(path).name == online_directory.name:
+                return (0x00001000).to_bytes(4, 'big')
+            return (0x00000400 if not isinstance(path, int) else 0).to_bytes(4, 'big')
+        with patch.object(migration.os, 'getxattr', side_effect=ntfs_attributes):
+            plan = self.plan()
+            self.assertEqual(len(plan['files']), 1)
+            self.assertEqual(plan['files'][0]['parts'], [self.file.name])
+            self.assertEqual({item['path']: item['status'] for item in plan['cloud_only']},
+                             {placeholder.name: 'cloud', online_directory.name: 'offline'})
+            report = transfer(plan)
+        self.assertEqual(report['status'], 'partial')
+        self.assertEqual(len(report['online_files_pending']), 2)
+        self.assertEqual([path.name for path in (self.destination / self.source.name).iterdir()], [self.file.name])
+
+    def test_windows_associations_map_only_document_types_and_revalidate_before_change(self):
+        try:
+            import migration_associations as associations
+        except ImportError:
+            self.skipTest('GObject indisponível no ambiente de ensaio')
+        source = self.base / 'AppAssoc.xml'
+        source.write_text('<?xml version="1.0" encoding="UTF-16"?><DefaultAssociations>'
+                          '<Association Identifier=".jpeg" ApplicationName="Fotos"/>'
+                          '<Association Identifier=".jpg" ApplicationName="Fotos"/>'
+                          '<Association Identifier=".exe" ApplicationName="Executável"/>'
+                          '<Association Identifier="https" ApplicationName="Navegador"/>'
+                          '</DefaultAssociations>', encoding='utf-16')
+        mapped = associations.dism_rows(source)
+        self.assertEqual(mapped, {'image/jpeg': {'extensions': ['.jpeg', '.jpg'], 'windows': ['Fotos']}})
+        handler = Mock()
+        handler.get_display_name.return_value = 'Fotos'
+        handler.set_as_default_for_type.return_value = True
+        with patch.object(associations, 'handlers', return_value={'fotos.desktop': handler}), \
+                patch.object(associations, 'current_default', side_effect=[('outro.desktop', 'Outro'),
+                    ('alterado.desktop', 'Mudou'), ('outro.desktop', 'Outro'), ('fotos.desktop', 'Fotos')]):
+            record, = associations.review(source)
+            self.assertEqual(record['preferred'], 'fotos.desktop')
+            change = ('image/jpeg', 'fotos.desktop', 'outro.desktop')
+            self.assertIn('mudou', associations.apply_choices([change])[1][0][1])
+            handler.set_as_default_for_type.assert_not_called()
+            self.assertEqual(associations.apply_choices([change]), (['image/jpeg'], []))
+        source.write_text('<!DOCTYPE DefaultAssociations><DefaultAssociations/>')
+        with self.assertRaisesRegex(ValueError, 'Declarações adicionais'):
+            associations.dism_rows(source)
+
+    def test_contacts_review_preserves_existing_and_excludes_duplicate_emails(self):
+        try:
+            import vobject
+        except ImportError:
+            self.skipTest('vObject indisponível no ambiente de ensaio')
+        from migration_collections import merge, review
+        existing = self.base / 'existing.vcf'
+        incoming = self.base / 'incoming.vcf'
+        def vcard(name, email):
+            return f'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{name}\r\nN:{name};;;;\r\nEMAIL:{email}\r\nEND:VCARD\r\n'
+        existing.write_bytes(vcard('Pessoa existente', 'pessoa@example.test').encode())
+        incoming.write_bytes((vcard('Duplicou', 'PESSOA@example.test')
+                              + vcard('Nova pessoa', 'nova@example.test')
+                              + vcard('Alternativa', 'nova@example.test')).encode())
+        plan = review(incoming, existing)
+        self.assertEqual([row['duplicate'] for row in plan['rows']], [True, False, True])
+        with self.assertRaisesRegex(ValueError, 'duplicados'):
+            merge(plan, [1, 2])
+        result = list(vobject.readComponents(merge(plan, [1]).decode()))
+        self.assertEqual([card.fn.value for card in result], ['Pessoa existente', 'Nova pessoa'])
+        self.assertNotIn(b'Nova pessoa', existing.read_bytes())
+
+    def test_calendar_deduplicates_by_uid_and_preserves_recurrence_overrides(self):
+        try:
+            from icalendar import Calendar
+        except ImportError:
+            self.skipTest('iCalendar indisponível no ambiente de ensaio')
+        from migration_collections import merge, review
+        existing = self.base / 'existing.ics'
+        incoming = self.base / 'incoming.ics'
+        header = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Ensaio//PT\r\n'
+        footer = 'END:VCALENDAR\r\n'
+        def event(title, override=''):
+            return ('BEGIN:VEVENT\r\nUID:visita@example.test\r\nDTSTART:20261118T100000Z\r\n'
+                    f'DTSTAMP:20261117T220000Z\r\nSUMMARY:{title}\r\n{override}END:VEVENT\r\n')
+        primary = event('Visita', 'RRULE:FREQ=WEEKLY;COUNT=5\r\n')
+        exception = event('Horário revisado', 'RECURRENCE-ID:20261125T100000Z\r\n')
+        existing.write_bytes((header + primary + footer).encode())
+        incoming.write_bytes((header + primary + exception + footer).encode())
+        plan = review(incoming, existing)
+        self.assertEqual([row['duplicate'] for row in plan['rows']], [True, False])
+        result = Calendar.from_ical(merge(plan, [1]))
+        self.assertEqual([str(item['SUMMARY']) for item in result.walk('VEVENT')], ['Visita', 'Horário revisado'])
+        self.assertNotIn('Horário revisado'.encode(), existing.read_bytes())
 
     def test_resume_keeps_verified_files_and_checks_numbered_conflicts(self):
         target = self.destination / self.source.name

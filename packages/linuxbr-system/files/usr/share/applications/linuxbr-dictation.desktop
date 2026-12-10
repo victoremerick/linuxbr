@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ditado por voz
+Comment=Dite em campos compatíveis usando um atalho e reconhecimento local
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_speech.py --ditado
+Icon=audio-input-microphone
+Categories=Settings;Accessibility;
+Keywords=ditado;voz;microfone;teclado;acessibilidade;
+Terminal=false
+StartupNotify=true

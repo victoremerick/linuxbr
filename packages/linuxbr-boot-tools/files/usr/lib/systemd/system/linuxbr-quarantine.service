@@ -1,0 +1,17 @@
+[Unit]
+Description=Conferir pedidos de isolamento da organização
+After=network-online.target
+ConditionPathExists=/var/lib/linuxbr-quarantine/endpoint.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/linuxbr-system/organization_quarantine.py poll
+TimeoutStartSec=65
+StateDirectory=linuxbr-quarantine
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

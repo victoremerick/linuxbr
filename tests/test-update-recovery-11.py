@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,51 @@ sys.path.insert(0, str(ROOT / 'packages/linuxbr-system/files/usr/lib/linuxbr-sys
 sys.path.insert(0, str(ROOT / 'packages/linuxbr-boot-tools/files/usr/lib/linuxbr-boot'))
 import snapshot_service as snapshots
 import update_recovery as recovery
+
+
+class UpdateConditions(unittest.TestCase):
+    def test_power_probes_skip_peripherals_and_accept_usb_pd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name, fields in (('BAT0', {'type': 'Battery', 'capacity': '32', 'status': 'Discharging'}),
+                                 ('headset', {'type': 'Battery', 'capacity': '1', 'scope': 'Device'}),
+                                 ('charger', {'type': 'USB_PD', 'online': '1'})):
+                supply = base / name
+                supply.mkdir()
+                for key, value in fields.items():
+                    (supply / key).write_text(value)
+            self.assertEqual(snapshots.power_conditions(base), {'battery_present': True, 'battery': 32, 'ac': True})
+
+    def test_unconfirmed_network_and_low_energy_or_space_defer(self):
+        policy = snapshots.validate_conditions({'ac_required': True, 'avoid_metered': True, 'minimum_battery': 40,
+                                               'minimum_free_gib': 5})
+        with (patch.object(snapshots, 'power_conditions', return_value={'battery_present': True, 'battery': 32, 'ac': False}),
+              patch.object(snapshots, 'network_conditions', return_value='unknown'),
+              patch.object(snapshots.shutil, 'disk_usage', side_effect=[SimpleNamespace(free=6 * 1024**3),
+                                                                        SimpleNamespace(free=4 * 1024**3)])):
+            with self.assertRaisesRegex(ValueError, 'alimentação.*40%.*não tarifada.*cache/apt'):
+                snapshots.require_update_conditions(policy)
+        with (patch.object(snapshots, 'power_conditions', return_value={'battery_present': False, 'battery': None, 'ac': None}),
+              patch.object(snapshots, 'network_conditions', return_value='offline'),
+              patch.object(snapshots.shutil, 'disk_usage', return_value=SimpleNamespace(free=6 * 1024**3))):
+            self.assertEqual(snapshots.condition_status(policy)['reasons'], [])
+
+    def test_apt_guard_precedes_wave_and_skips_new_packages(self):
+        policy = snapshots.validate_conditions({'minimum_free_gib': 4})
+        archives = ['/var/cache/apt/fixture.deb']
+        with (patch.object(snapshots.Path, 'exists', return_value=False),
+              patch.object(snapshots, 'read_update_conditions', return_value=policy),
+              patch.object(snapshots, 'archive_targets', return_value=['package']),
+              patch.object(snapshots, 'replaces_installed_package', return_value=True) as replaces,
+              patch.object(snapshots, 'authorize', return_value=None) as authorize,
+              patch.object(snapshots, 'critical_upgrades', return_value=[]),
+              patch.object(snapshots, 'require_update_conditions', side_effect=ValueError('Atualização adiada.'))):
+            with self.assertRaisesRegex(ValueError, 'adiada'):
+                snapshots.before_upgrade(archives)
+            authorize.assert_not_called()
+            replaces.return_value = False
+            self.assertEqual(snapshots.before_upgrade(archives), 0)
+            authorize.assert_called_once_with(archives)
 
 
 class GuidedRecovery(unittest.TestCase):

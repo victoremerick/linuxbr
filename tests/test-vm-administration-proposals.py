@@ -7,6 +7,8 @@ from datetime import date, timedelta
 import hashlib
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace as Fake
@@ -19,9 +21,17 @@ sys.path[:0] = [str(SOURCE / 'linuxbr-system/files/usr/lib/linuxbr-system'),
                 str(SOURCE / 'linuxbr-boot-tools/files/usr/lib/linuxbr-boot')]
 
 import virtualization_backend as backend
+import virtualization_backup as backups
 import virtualization_catalog as catalog
+import virtualization_cloud_init as cloud
+import virtualization_filters as filters
 import virtualization_guest_access as access
+import virtualization_lab as laboratory
+import virtualization_maintenance as maintenance_plan
 import virtualization_migration_check as migration
+import virtualization_operations as operations
+import virtualization_ovf as ovf
+import virtualization_pci as pci
 import virtual_media_delegate as media
 
 
@@ -103,6 +113,213 @@ class Migration(unittest.TestCase):
         report = migration.evaluate(source, guest, 'qemu+ssh://qa@host/system', target, 'shared')
         for area in ('Conectividade', 'CPU', 'Identidade da VM', 'Recursos', 'Rede da VM'):
             self.assertEqual(next(item['status'] for item in report if item['area'] == area), 'blocked')
+
+
+class DiskLimits(unittest.TestCase):
+    def setUp(self):
+        self.root = ET.fromstring(VM)
+        self.writes = []
+        self.manager = Fake(editable=lambda _: None,
+                            xml=lambda _: ET.tostring(self.root, encoding='unicode'),
+                            replace_xml=lambda _, xml: self.writes.append(xml),
+                            domain=lambda _: Fake(isActive=lambda: False))
+
+    def limits(self, **changes):
+        return {key: changes.get(key, '0') for key in operations.DISK_LIMITS}
+
+    def test_disk_limits_roundtrip_and_leave_other_disk_untouched(self):
+        second = ET.SubElement(self.root.find('devices'), 'disk', device='disk')
+        ET.SubElement(second, 'target', dev='vdb')
+        state = operations.disk_limits(self.manager, 'guest', 'sda')
+        self.assertIsNone(state['effective'])
+        operations.set_disk_limits(self.manager, 'guest', 'sda', state['source'],
+                                   self.limits(read_iops_sec='750', write_bytes_sec='12582912'))
+        self.root = ET.fromstring(self.writes[0])
+        disk = operations.managed_disk(self.root, 'sda')
+        self.assertEqual(disk.findtext('iotune/read_iops_sec'), '750')
+        self.assertEqual(disk.findtext('iotune/write_bytes_sec'), '12582912')
+        self.assertIsNone(operations.managed_disk(self.root, 'vdb').find('iotune'))
+        state = operations.disk_limits(self.manager, 'guest', 'sda')
+        operations.set_disk_limits(self.manager, 'guest', 'sda', state['source'], self.limits())
+        self.assertIsNone(operations.managed_disk(ET.fromstring(self.writes[1]), 'sda').find('iotune'))
+
+    def test_preserve_advanced_and_detect_stale_disk(self):
+        before = operations.disk_limits(self.manager, 'guest', 'sda')
+        disk = operations.managed_disk(self.root, 'sda')
+        ET.SubElement(ET.SubElement(disk, 'iotune'), 'total_iops_sec').text = '20'
+        now = operations.disk_limits(self.manager, 'guest', 'sda')
+        self.assertTrue(now['advanced'])
+        with self.assertRaisesRegex(ValueError, 'foi alterado'):
+            operations.set_disk_limits(self.manager, 'guest', 'sda', before['source'], self.limits())
+        with self.assertRaisesRegex(ValueError, 'avançados'):
+            operations.set_disk_limits(self.manager, 'guest', 'sda', now['source'], self.limits())
+        with self.assertRaisesRegex(ValueError, 'número inteiro'):
+            operations.set_disk_limits(self.manager, 'guest', 'sda', now['source'], self.limits(read_iops_sec='-2'))
+        self.assertEqual(self.writes, [])
+
+
+class StartupSequence(unittest.TestCase):
+    database = '10000000-0000-0000-0000-000000000001'
+    service = '10000000-0000-0000-0000-000000000002'
+    independent = '10000000-0000-0000-0000-000000000003'
+
+    def rules(self):
+        return {self.service: {'requires': [self.database], 'probe': 'running', 'timeout': 30},
+                self.database: {'requires': [], 'probe': 'agent', 'timeout': 90},
+                self.independent: {'requires': [], 'probe': 'running', 'timeout': 15}}
+
+    def test_incomplete_dependency_stays_waiting_without_blocking_independent_vm(self):
+        names = {self.database: 'Banco', self.service: 'Serviço', self.independent: 'Independente'}
+        starts = []
+        progress = []
+        manager = Fake(domains=lambda: [dict(id=key, name=name, autostart=False) for key, name in names.items()],
+                       domain=lambda key: Fake(isActive=lambda: False, id=key),
+                       action=lambda key, verb: starts.append((key, verb)), progress=progress.append)
+        with patch.object(operations, 'wait_ready', side_effect=lambda _, probe, *__:
+                          'Agente não respondeu.' if probe == 'agent' else None):
+            result = operations.startup_sequence(manager, self.rules())
+        rows = {item['name']: item for item in result}
+        self.assertIn('Banco', rows['Serviço']['detail'])
+        self.assertFalse(rows['Serviço']['ready'])
+        self.assertTrue(rows['Independente']['ready'])
+        self.assertEqual(starts, [(self.database, 'start'), (self.independent, 'start')])
+        self.assertEqual(progress[-1], 100)
+
+    def test_cycle_is_rejected_and_saved_sequences_are_host_bound(self):
+        steps = self.rules()
+        steps[self.database]['requires'].append(self.service)
+        with self.assertRaisesRegex(ValueError, 'ciclo'):
+            operations.order_sequence(steps)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'XDG_CONFIG_HOME': directory}):
+            operations.save_sequence('qemu:///system', self.rules())
+            self.assertEqual(operations.read_sequence('qemu:///system'), self.rules())
+            self.assertEqual(operations.read_sequence('qemu:///session'), {})
+
+
+class VirtualHardware(unittest.TestCase):
+    def test_pci_reports_complete_groups_and_bound_host_drivers(self):
+        group = '''<iommuGroup number="8"><address domain="0x0" bus="0x05" slot="0x00" function="0x0"/>
+                   <address domain="0x0" bus="0x05" slot="0x00" function="0x1"/></iommuGroup>'''
+        raw = '''<device><driver><name>{driver}</name></driver><capability type="pci">
+                 <domain>0</domain><bus>5</bus><slot>0</slot><function>{function}</function>
+                 <product>QA VGA</product>{group}</capability></device>'''
+        graphics = pci.node_device(raw.format(driver='amdgpu', function=0, group=group))
+        audio = pci.node_device(raw.format(driver='vfio-pci', function=1, group=group))
+        first = pci.groups_from_inventory([graphics], {})[0]
+        self.assertIn('não foi informado por completo', first['detail'])
+        self.assertIn('VFIO', pci.groups_from_inventory([graphics, audio], {})[0]['detail'])
+        graphics['driver'] = 'vfio-pci'
+        self.assertTrue(pci.groups_from_inventory([graphics, audio], {})[0]['eligible'])
+        self.assertFalse(pci.groups_from_inventory([graphics, audio], {audio['bdf']: ['Outra VM']})[0]['eligible'])
+
+    def test_nwfilter_encodes_both_directions_and_refuses_external_rules(self):
+        own = '52:54:00:12:34:56'
+        addresses = filters.peer_addresses(['52:54:00:12:34:57', '52:54:00:12:34:58'], own)
+        xml = filters.filter_xml('linuxbr-fw-test', addresses)
+        root = ET.fromstring(xml)
+        self.assertEqual(root.find("rule[@direction='out']/mac").get('srcmacaddr'), '$MAC')
+        self.assertEqual(len(root.findall("rule[@direction='in']/mac")), 2)
+        self.assertEqual(filters.filter_rules(xml, 'linuxbr-fw-test'), addresses)
+        with self.assertRaisesRegex(ValueError, 'unicast'):
+            filters.peer_addresses([own], own)
+        with self.assertRaisesRegex(ValueError, 'diverge'):
+            filters.filter_rules(xml.replace('dstmacaddr', 'srcmacaddr'), 'linuxbr-fw-test')
+
+    def test_lab_overlay_uses_named_backing_disk_and_zero_initial_allocation(self):
+        target = StartupSequence.database
+        base = Fake(XMLDesc=lambda _: '<volume><target><format type="raw"/></target></volume>',
+                    path=lambda: '/srv/virt/base.raw', info=lambda: (0, 8388608, 8388608))
+        pool = Fake(createXML=lambda text, _: ET.fromstring(text))
+        xml = laboratory.new_overlay(Fake(volume_permissions=lambda _: None), pool, target, 'sda', base)
+        self.assertEqual(xml.findtext('allocation'), '0')
+        self.assertEqual(xml.findtext('backingStore/path'), '/srv/virt/base.raw')
+        self.assertEqual(xml.find('backingStore/format').get('type'), 'raw')
+        self.assertIn(target.replace('-', ''), xml.findtext('name'))
+
+
+class PortableExports(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('qemu-img'), 'qemu-img necessário para converter um disco de teste')
+    def test_ovf_real_vmdk_and_sha256_manifest(self):
+        xml = VM.replace('<target dev=', '<source file="/lab/original.raw"/><target dev=')
+        domain = Fake(isPersistent=lambda: True, listAllSnapshots=lambda _: [], isActive=lambda: False,
+                      name=lambda: 'Convidado portátil')
+        manager = Fake(xml=lambda _: xml, domain=lambda _: domain, editable=lambda _: None)
+        capacity = 8 * 1024 ** 2
+        native = Fake(XMLDesc=lambda _: f'<volume><physical>{capacity}</physical><target><format type="raw"/></target></volume>',
+                      info=lambda: (0, capacity, capacity))
+        state = Fake(file_volume=lambda _: nullcontext(native))
+
+        def download(_, __, target):
+            with target.open('wb') as stream:
+                stream.truncate(capacity)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'package'
+            with patch.object(ovf, 'State', return_value=state), patch.object(ovf, 'download', side_effect=download):
+                result = ovf.export(manager, 'qa-vm', path)
+            root = ET.parse(result['path']).getroot()
+            self.assertEqual(root.find(f'{{{ovf.OVF}}}DiskSection/{{{ovf.OVF}}}Disk').get(f'{{{ovf.OVF}}}capacity'), str(capacity))
+            checksums = (path / 'linuxbr-vm.mf').read_text().splitlines()
+            self.assertEqual(len(checksums), 2)
+            disk = path / 'disk-1.vmdk'
+            self.assertIn('SHA256(disk-1.vmdk)= ' + hashlib.sha256(disk.read_bytes()).hexdigest(), checksums)
+
+    @unittest.skipUnless(shutil.which('xorriso') and Path('/dev/shm').is_dir(), 'xorriso e memória temporária necessários')
+    def test_nocloud_seed_uses_ram_and_exact_network_profile(self):
+        values = {'hostname': 'qa-vm', 'mac': '52:54:00:12:34:56', 'dhcp': False,
+                  'key': '', 'address': '192.168.77.5/24', 'gateway': '192.168.77.1', 'dns': '1.1.1.1'}
+        profile = cloud.settings(values)
+        with self.assertRaisesRegex(ValueError, 'mesma sub-rede'):
+            cloud.settings(dict(values, gateway='192.168.80.1'))
+        with tempfile.TemporaryDirectory(dir='/dev/shm') as directory:
+            folder = Path(directory)
+            path = cloud.build_seed(folder, profile, 'linuxbr-qa')
+            self.assertTrue(str(path).startswith('/dev/shm/'))
+            report = subprocess.run(['xorriso', '-indev', 'stdio:' + str(path), '-pvd_info'], text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+            self.assertEqual(report.returncode, 0, report.stdout)
+            self.assertIn('CIDATA', report.stdout)
+            config = json.loads((folder / 'seed/network-config').read_bytes())
+            self.assertEqual(config['ethernets']['linuxbr']['addresses'], ['192.168.77.5/24'])
+            self.assertEqual(config['ethernets']['linuxbr']['match']['macaddress'], values['mac'])
+
+
+class HostOperations(unittest.TestCase):
+    def test_failed_application_backup_resumes_vm_after_orderly_shutdown(self):
+        states = {'running': True}
+        events = []
+        domain = Fake(hasManagedSaveImage=lambda _: False, isActive=lambda: states['running'])
+
+        def action(_, kind):
+            events.append(kind)
+            states['running'] = True
+
+        def shutdown(*_):
+            states['running'] = False
+            return 'guest-agent'
+
+        def failed(*_):
+            raise ValueError('Sem espaço no destino.')
+
+        manager = Fake(domain=lambda _: domain, pending_restore=lambda _: False, export_bundle=failed, action=action)
+        with (patch.object(backups, 'guest_hook', side_effect=lambda _, kind, __: events.append(kind)),
+              patch.object(backups, 'graceful_shutdown', side_effect=shutdown),
+              patch.object(backups, 'resume_guest', side_effect=lambda *args: events.append('resume')),
+              patch.object(backups, 'destination_identity', return_value='device:3')):
+            with self.assertRaisesRegex(ValueError, 'Sem espaço'):
+                backups.backup(manager, 'qa-vm', Path('/backup'), 'application', 'device:3')
+        self.assertEqual(events, ['prepare', 'start', 'resume'])
+
+    def test_maintenance_checks_daemon_active_and_auto_start_separately(self):
+        rows = [{'name': 'Ativa', 'active': True, 'autostart': False},
+                {'name': 'Autostart', 'active': False, 'autostart': True}]
+        manager = Fake(domains=lambda: rows, connection=Fake(getCapabilities=lambda: host('id')))
+        pending = maintenance_plan.check_free(manager)
+        self.assertFalse(pending['free'])
+        self.assertEqual(pending['active'], ['Ativa'])
+        self.assertEqual(pending['autostart'], ['Autostart'])
+        rows[0]['active'] = rows[1]['autostart'] = False
+        self.assertTrue(maintenance_plan.check_free(manager)['free'])
 
 
 class TemporaryGuest(unittest.TestCase):

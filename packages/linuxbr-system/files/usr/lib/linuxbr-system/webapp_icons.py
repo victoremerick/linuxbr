@@ -94,13 +94,15 @@ class PublicHTTPS(http.client.HTTPSConnection):
             sock.close(); raise
 
 
-def fetch(url, limit):
+def fetch(url, limit, *, origin=None, accept='image/*,text/html;q=0.8'):
     for _ in range(4):
+        if origin is not None and (urlsplit(url).hostname or '').encode('idna').decode('ascii').lower() != origin:
+            raise ValueError('O endereço saiu da origem autorizada.')
         host, address, target = public_url(url)
         connection = PublicHTTPS(host, address)
         try:
             connection.request('GET', target, headers={'User-Agent': 'LinuxBR-Webapps/1.0',
-                'Accept': 'image/*,text/html;q=0.8', 'Accept-Encoding': 'identity'})
+                'Accept': accept, 'Accept-Encoding': 'identity'})
             response = connection.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader('Location')

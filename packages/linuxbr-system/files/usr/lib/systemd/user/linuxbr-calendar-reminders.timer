@@ -1,0 +1,10 @@
+[Unit]
+Description=Conferir o horário dos lembretes da agenda
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

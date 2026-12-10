@@ -196,6 +196,9 @@ class Window(QMainWindow):
         self.stack.setCurrentWidget(self.cache[page['id']])
 
     def make_page(self,kind,target,args=None):
+        if target=='release-updates':
+            from release_update_gui import ReleaseUpdatePage
+            return ReleaseUpdatePage(self)
         if target=='Recursos opcionais':
             from features_page import Features
             return Features()

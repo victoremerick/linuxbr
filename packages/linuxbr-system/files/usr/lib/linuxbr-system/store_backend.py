@@ -224,7 +224,7 @@ def desktop_applications():
     for app in applications:
         identifier=app.get_id()
         if not identifier or identifier in seen or not app.should_show():continue
-        if identifier.startswith(('linuxbr-webapp-','linuxbr-windows-')):continue
+        if identifier.startswith(('linuxbr-webapp-','linuxbr-windows-','linuxbr-appimage-')):continue
         filename=app.get_filename() if hasattr(app,'get_filename') else None
         if not filename or not Path(filename).is_file():continue
         seen.add(identifier)

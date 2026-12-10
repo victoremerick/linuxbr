@@ -1,0 +1,20 @@
+{
+  "edition": "linuxbr-desktop-edition",
+  "installed": "1.1.1~alpha1+catalogo4",
+  "target": "1.2.0~alpha2",
+  "status": "available",
+  "packages": [
+    "linuxbr-boot-theme=1.2.0~alpha2",
+    "linuxbr-boot-tools=1.2.0~alpha2",
+    "linuxbr-branding=1.2.0~alpha2",
+    "linuxbr-calamares-settings=1.2.0~alpha2",
+    "linuxbr-desktop-edition=1.2.0~alpha2",
+    "linuxbr-desktop=1.2.0~alpha2",
+    "linuxbr-device-manager=1.2.0~alpha2",
+    "linuxbr-drive-manager=1.2.0~alpha2",
+    "linuxbr-file-properties=1.2.0~alpha2",
+    "linuxbr-release=1.2.0~alpha2",
+    "linuxbr-sddm-theme=1.2.0~alpha2",
+    "linuxbr-system=1.2.0~alpha2"
+  ]
+}

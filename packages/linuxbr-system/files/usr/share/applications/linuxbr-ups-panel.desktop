@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nobreak e bateria de reserva
+Comment=Consulte a carga, teste avisos e configure desligamento controlado
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_ups.py
+Icon=battery-charging
+Categories=Settings;HardwareSettings;
+Keywords=nobreak;UPS;bateria;energia;
+Terminal=false
+StartupNotify=true

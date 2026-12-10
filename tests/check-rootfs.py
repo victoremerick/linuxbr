@@ -57,14 +57,18 @@ def desktop_installer():
     settings = yaml.safe_load(read('etc/calamares/settings.conf'))
     require(settings['branding'] == 'linuxbr', 'branding Calamares')
     show = settings['sequence'][0]['show']
-    require(show == ['welcome', 'linuxbr_installation', 'partition', 'summary'],
+    require(show == ['welcome', 'linuxbr_installation', 'partition', 'linuxbr_recovery_key', 'summary'],
             'instalação Desktop em duas etapas: termos, disco e resumo')
     jobs = settings['sequence'][1]['exec']
-    required = ('partition', 'unpackfs', 'bootloader', 'linuxbr_initial_setup', 'umount')
+    required = ('linuxbr_installation', 'partition', 'linuxbr_recovery_key', 'unpackfs', 'bootloader', 'linuxbr_initial_setup', 'umount')
     for module in required:
         require(module in jobs, 'módulo Calamares: ' + module)
     require([jobs.index(name) for name in required] == sorted(jobs.index(name) for name in required),
             'ordem das operações de instalação no disco')
+    require(jobs.index('linuxbr_installation') + 1 == jobs.index('partition'),
+            'verificação da identidade dos discos antes de gravar partições')
+    require(jobs.index('partition') + 1 == jobs.index('linuxbr_recovery_key') < jobs.index('mount'),
+            'chave de recuperação registrada nos volumes novos antes de instalar os arquivos')
     require(jobs.index('linuxbr_initial_setup') + 1 == jobs.index('umount'),
             'marcador de primeiro boot gravado antes de desmontar o disco')
     check_initial_setup_sddm()
@@ -74,7 +78,10 @@ def desktop_installer():
         'prompt-install', 'disable-cancel-during-exec', 'hide-back-and-next-during-exec')),
         'confirmação do disco e bloqueio de cancelamento durante a instalação')
     for path in ('etc/calamares/modules/linuxbr_installation/libcalamares_viewmodule_linuxbr_installation.so',
-                 'etc/calamares/modules/linuxbr_initial_setup/main.py', 'usr/lib/linuxbr-installer/preflight.py'):
+                 'etc/calamares/modules/linuxbr_recovery_key/libcalamares_viewmodule_linuxbr_recovery_key.so',
+                 'etc/calamares/modules/linuxbr_initial_setup/main.py', 'usr/lib/linuxbr-installer/preflight.py',
+                 'usr/lib/linuxbr-installer/recovery_key.py',
+                 'usr/share/linuxbr-installer/linuxbr-separate-home/modules/partition.conf'):
         require((root / path).is_file(), 'integração da instalação e primeiro boot: ' + path)
     require(read('etc/calamares/modules/linuxbr_edition/media-edition').strip() == 'desktop',
             'instalador dedicado ao Desktop')

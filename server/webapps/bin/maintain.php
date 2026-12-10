@@ -12,6 +12,6 @@ try {
         catch(Throwable $e) {echo $row['id'].": verificação indisponível\n";}
     }
     $last=$db->query('SELECT UNIX_TIMESTAMP(created_at) FROM publications ORDER BY revision DESC LIMIT 1')->fetchColumn();
-    if ($last && time()-(int)$last>86400) {$catalog->publish('maintenance');echo "Assinatura e validade renovadas.\n";}
+    if ($last && time()-(int)$last>86400) {$catalog->renew();echo "Assinatura e validade renovadas.\n";}
     $db->exec('DELETE FROM rate_limits WHERE until_time<UNIX_TIMESTAMP()-86400');
 } finally {$db->query("SELECT RELEASE_LOCK('linuxbr_catalog_maintenance')");}

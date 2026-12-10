@@ -154,17 +154,13 @@ def index_validity(directory=Path('/var/lib/apt/lists')):
 
 
 def power_status(base=Path('/sys/class/power_supply')):
-    ac = []; batteries = []
-    for path in Path(base).glob('*'):
-        try:
-            kind = (path/'type').read_text().strip()
-            if kind in ('Mains', 'USB', 'USB_C') and (path/'online').is_file():
-                ac.append((path/'online').read_text().strip() == '1')
-            elif kind == 'Battery' and (path/'capacity').is_file():
-                batteries.append(int((path/'capacity').read_text()))
-        except (OSError, ValueError):
-            pass
-    return {'ac': any(ac) if ac else None, 'battery': min(batteries) if batteries else None}
+    from snapshot_service import power_conditions
+
+    try:
+        state = power_conditions(Path(base))
+    except OSError:
+        return {'ac': None, 'battery': None}
+    return {'ac': state['ac'], 'battery': state['battery']}
 
 
 def preflight(root=Path('/')):

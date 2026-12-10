@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Legendas locais
+Comment=Leia o áudio escolhido em legendas em português
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_speech.py
+Icon=media-view-subtitles
+Categories=Settings;Accessibility;
+Keywords=legenda;fala;áudio;surdez;acessibilidade;
+Terminal=false
+StartupNotify=true

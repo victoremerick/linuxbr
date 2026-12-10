@@ -39,6 +39,9 @@ class NetworkDetails(QWidget):
         edit = QPushButton(QIcon.fromTheme('document-edit'), 'Configurar conexões')
         edit.clicked.connect(self.edit)
         actions.addWidget(edit)
+        advanced = QPushButton(QIcon.fromTheme('preferences-system-network'), 'Rede avançada…')
+        advanced.clicked.connect(self.advanced)
+        actions.addWidget(advanced)
         layout.addLayout(actions)
         actions=QHBoxLayout()
         self.reconnect_button=QPushButton(QIcon.fromTheme('network-connect'),'Reativar conexão');self.reconnect_button.clicked.connect(self.reconnect);actions.addWidget(self.reconnect_button)
@@ -53,6 +56,12 @@ class NetworkDetails(QWidget):
         layout.addWidget(self.status)
         self.show_details()
         self.refresh()
+
+    def advanced(self):
+        from network_advanced_page import AdvancedNetwork
+
+        device = self.adapters.currentData() or {}
+        AdvancedNetwork(device.get('GENERAL.DEVICE'), self).exec()
 
     def refresh(self):
         if self.jobs:

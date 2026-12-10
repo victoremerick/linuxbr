@@ -13,10 +13,18 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,
     QLineEdit,QComboBox,QPushButton,QTableWidget,QTableWidgetItem,QHeaderView,QDialog,
     QDialogButtonBox,QFormLayout,QSpinBox,QCheckBox,QFileDialog,QMessageBox,QTabWidget,
-    QPlainTextEdit,QInputDialog,QSplitter,QProgressDialog,QMenu)
+    QPlainTextEdit,QInputDialog,QSplitter,QProgressDialog,QMenu,QListWidget,QListWidgetItem)
 import virtualization_backend as backend
+import virtualization_backup as vm_backup
+import virtualization_cloud_init as cloud_init
 import virtualization_disks as disk_tools
+import virtualization_filters as adapter_filters
+import virtualization_lab as lab_disks
+import virtualization_maintenance as host_maintenance
 import virtualization_observability as observations
+import virtualization_operations as operations
+import virtualization_ovf as ovf
+import virtualization_pci as pci_devices
 import virtualization_preferences as preferences
 
 
@@ -75,6 +83,127 @@ class Form(QDialog):
         self.controls=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
         self.controls.accepted.connect(self.accept);self.controls.rejected.connect(self.reject)
     def finish(self):self.body.addWidget(self.controls)
+
+
+class StartupSequence(QDialog):
+    def __init__(self, window, rows, steps):
+        super().__init__(window)
+        self.owner = window
+        self.names = {row['id']: row['name'] for row in rows}
+        self.steps = steps
+        self.run_after_save = False
+        self.setWindowTitle('Sequência de partida das máquinas virtuais')
+        self.resize(760, 500)
+        layout = QVBoxLayout(self)
+        note = QLabel('Inclua primeiro as VMs que fornecem serviços. Depois vincule as VMs que dependem delas.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.rows = table(['Máquina virtual', 'Aguarda', 'Prontidão', 'Prazo'])
+        self.rows.setAccessibleName('Passos e dependências da sequência de partida')
+        layout.addWidget(self.rows, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(button('Adicionar VM…', 'list-add', lambda: self.edit_step(None)))
+        actions.addWidget(button('Editar etapa…', 'configure', self.edit_selected))
+        actions.addWidget(button('Retirar etapa', 'list-remove', self.remove_selected))
+        layout.addLayout(actions)
+        self.rows.cellDoubleClicked.connect(lambda *_: self.edit_selected())
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        save = buttons.addButton('Salvar sequência', QDialogButtonBox.ButtonRole.ActionRole)
+        start = buttons.addButton('Iniciar sequência…', QDialogButtonBox.ButtonRole.ActionRole)
+        save.clicked.connect(lambda: self.commit(False))
+        start.clicked.connect(lambda: self.commit(True))
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.refresh()
+
+    def refresh(self):
+        rows = []
+        for identifier, rule in self.steps.items():
+            rows.append({'id': identifier, 'name': self.name(identifier),
+                         'requires': ', '.join(self.name(item) for item in rule['requires']) or 'Nenhuma',
+                         'probe': 'Agente QEMU responde' if rule['probe'] == 'agent' else 'VM em execução',
+                         'timeout': f"{rule['timeout']} s"})
+        populate(self.rows, rows, ['name', 'requires', 'probe', 'timeout'])
+
+    def name(self, identifier):
+        return self.names.get(identifier, 'VM ausente · ' + identifier)
+
+    def edit_selected(self):
+        row = selected(self.rows)
+        if row:
+            self.edit_step(row['id'])
+
+    def edit_step(self, identifier):
+        choices = [key for key in self.names if key not in self.steps] if identifier is None else [identifier]
+        if not choices:
+            QMessageBox.information(self, 'Sequência de partida', 'Todas as VMs deste hospedeiro já foram incluídas.')
+            return
+        if identifier is None and len(self.steps) >= 32:
+            QMessageBox.information(self, 'Sequência de partida', 'A sequência comporta até 32 VMs.')
+            return
+        form = Form('Etapa de inicialização', self)
+        machine = QComboBox()
+        for key in choices:
+            machine.addItem(self.name(key), key)
+        machine.setEnabled(identifier is None)
+        rule = self.steps.get(identifier, {'timeout': 90, 'requires': [], 'probe': 'agent'})
+        probe = QComboBox()
+        probe.addItem('Agente QEMU responde', 'agent')
+        probe.addItem('VM em execução', 'running')
+        probe.setCurrentIndex(probe.findData(rule['probe']))
+        wait = spin(5, 900, rule['timeout'], ' s')
+        dependencies = QListWidget()
+        for key in self.steps.keys() - {identifier}:
+            item = QListWidgetItem(self.name(key), dependencies)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if key in rule['requires'] else Qt.CheckState.Unchecked)
+        dependencies.sortItems()
+        form.form.addRow('Máquina virtual', machine)
+        form.form.addRow('Aguardar estas etapas', dependencies)
+        form.form.addRow('Sinal de prontidão', probe)
+        form.form.addRow('Prazo por VM', wait)
+        form.finish()
+        if form.exec() != QDialog.DialogCode.Accepted:
+            return
+        candidate = {**self.steps, machine.currentData(): {
+            'requires': [dependencies.item(i).data(Qt.ItemDataRole.UserRole) for i in range(dependencies.count())
+                         if dependencies.item(i).checkState() == Qt.CheckState.Checked],
+            'probe': probe.currentData(), 'timeout': wait.value(),
+        }}
+        try:
+            operations.order_sequence(candidate)
+        except ValueError as error:
+            QMessageBox.warning(self, 'Etapa inválida', str(error))
+            return
+        self.steps = candidate
+        self.refresh()
+
+    def remove_selected(self):
+        row = selected(self.rows)
+        if not row:
+            return
+        identifier = row['id']
+        dependents = [self.name(key) for key, rule in self.steps.items() if identifier in rule['requires']]
+        if dependents:
+            QMessageBox.information(self, 'Etapa em uso',
+                                    'Edite as dependências destas VMs primeiro.\n' + '\n'.join(dependents))
+            return
+        del self.steps[identifier]
+        self.refresh()
+
+    def commit(self, start):
+        try:
+            if start:
+                operations.order_sequence(self.steps)
+                if not self.owner.confirm('Iniciar as VMs desligadas e aguardar as dependências configuradas?'):
+                    return
+            operations.save_sequence(self.owner.uri, self.steps)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, 'Sequência de partida', str(error))
+            return
+        self.run_after_save = start
+        self.accept()
 
 
 class Performance(QDialog):
@@ -164,10 +293,17 @@ class Editor(QDialog):
         network=QWidget();layout=QVBoxLayout(network);self.nics=table(['Modelo','Tipo','Rede / ponte','MAC'])
         populate(self.nics,[dict(n,source_label=', '.join(n['source'].values())) for n in data['interfaces']],['model','kind','source_label','mac']);layout.addWidget(self.nics)
         actions=QHBoxLayout();actions.addWidget(button('Adicionar adaptador','list-add',lambda:self.edit_nic(None)));actions.addWidget(button('Configurar adaptador','configure',lambda:self.edit_nic(selected(self.nics))));actions.addWidget(button('Remover adaptador','list-remove',self.remove_nic));layout.addLayout(actions)
+        firewall = button('Firewall do adaptador…', 'security-high', self.interface_firewall)
+        layout.addWidget(firewall, alignment=Qt.AlignmentFlag.AlignLeft)
         self.tabs.addTab(network,QIcon.fromTheme('network-wired'),'Adaptadores de rede')
         storage=QWidget();layout=QVBoxLayout(storage);self.disks=table(['Dispositivo','Destino','Origem','Formato'])
         populate(self.disks,[dict(d,target_label=d['target'].get('dev',''),source_label=', '.join(d['source'].values())) for d in data['storage']],['device','target_label','source_label','format']);layout.addWidget(self.disks)
         actions=QHBoxLayout();actions.addWidget(button('Conectar volume','drive-harddisk',self.attach));actions.addWidget(button('Imagem ISO','media-optical',self.iso));actions.addWidget(button('Desconectar','list-remove',self.detach));layout.addLayout(actions)
+        limits = button('Limites por disco…', 'preferences-system-performance', self.disk_limits)
+        limits.setEnabled((selected(self.disks) or {}).get('device') == 'disk')
+        self.disks.itemSelectionChanged.connect(
+            lambda: limits.setEnabled((selected(self.disks) or {}).get('device') == 'disk'))
+        layout.addWidget(limits, alignment=Qt.AlignmentFlag.AlignLeft)
         text=QLabel('Desconectar mantém o arquivo. Crie ou expanda volumes na página Armazenamento do gerenciador.');text.setWordWrap(True);layout.addWidget(text);self.tabs.addTab(storage,QIcon.fromTheme('drive-harddisk'),'Discos e mídias')
         checkpoints=QWidget();layout=QVBoxLayout(checkpoints);self.snapshots=table(['Nome','Checkpoint anterior','Estado','Data']);snapshots=[]
         for item in data['snapshots']:
@@ -185,6 +321,8 @@ class Editor(QDialog):
         for caption,widget in [('',self.uefi),('',self.secure),('',self.tpm),('Vídeo:',self.video),('',self.audio)]:form.addRow(caption,widget)
         form.addRow(button('Aplicar dispositivos e firmware','dialog-ok-apply',self.hardware));self.tabs.addTab(hardware,QIcon.fromTheme('preferences-devices-cpu'),'Firmware e dispositivos')
         certificates=button('Atualizar certificados Secure Boot…','security-high',self.update_certificates);nvram=operating.find('nvram');certificates.setEnabled(nvram is not None and nvram.get('format','raw')=='raw');certificates.setToolTip('Disponível para variáveis UEFI no formato raw.');form.addRow(certificates)
+        form.addRow(button('Preparar PCI ou GPU…', 'video-display', self.pci_inventory))
+        form.addRow(button('Dados iniciais do convidado (cloud-init)…', 'document-properties', self.cloud_profile))
         bootpage=QWidget();form=QFormLayout(bootpage);self.boot_order=QComboBox()
         for title,order in [('Disco, mídia e rede',['hd','cdrom','network']),('Mídia, disco e rede',['cdrom','hd','network']),('Rede, disco e mídia',['network','hd','cdrom'])]:self.boot_order.addItem(title,order)
         first=operating.find('boot');self.boot_order.setCurrentIndex({'hd':0,'cdrom':1,'network':2}.get(first.get('dev') if first is not None else 'hd',0));self.boot_menu=QCheckBox('Exibir menu de inicialização');menu=operating.find('bootmenu');self.boot_menu.setChecked(menu is None or menu.get('enable')=='yes')
@@ -220,6 +358,181 @@ class Editor(QDialog):
     def update_certificates(self):
         if self.owner.confirm('Adicionar as autoridades Microsoft de 2023 às variáveis UEFI? A VM deve estar desligada e um checkpoint completo será criado antes da alteração. Guarde as chaves de recuperação de volumes criptografados. PK, revogações e preferências de Secure Boot serão preservadas.'):self.execute(lambda m:m.update_certificates(self.row['id']))
 
+    def pci_inventory(self):
+        identifier = self.row['id']
+        self.owner.work(lambda manager: pci_devices.inventory(manager, identifier), self.review_pci, quiet=True)
+
+    def cloud_profile(self):
+        identifier = self.row['id']
+        self.owner.work(lambda manager: cloud_init.overview(manager, identifier), self.review_cloud_profile, quiet=True)
+
+    def review_cloud_profile(self, state):
+        identifier = self.row['id']
+        profile = state['profile']
+        if not profile:
+            if state['active']:
+                QMessageBox.information(self, 'Dados iniciais do convidado', 'Desligue o convidado para conectar a mídia NoCloud.')
+            else:
+                self.create_cloud_profile(identifier)
+            return
+        dialog = Form('Perfil NoCloud do convidado', self)
+        values = [('Nome do computador', profile['hostname']), ('MAC do adaptador', profile['mac']),
+                  ('IPv4', profile['address'] or 'DHCP'), ('Gateway', profile['gateway'] or 'Automático ou ausente'),
+                  ('DNS', profile['dns'] or 'Automático ou ausente'),
+                  ('Chave pública SSH', 'Incluída' if profile['key_sha256'] else 'Não selecionada')]
+        for label, value in values:
+            field = QLabel(value)
+            field.setTextFormat(Qt.TextFormat.PlainText)
+            dialog.form.addRow(label, field)
+        if state['last']:
+            report = QPlainTextEdit(self.cloud_report(state['last']))
+            report.setReadOnly(True)
+            report.setAccessibleName('Última verificação do perfil no convidado')
+            dialog.body.addWidget(report, 1)
+        action = dialog.controls.button(QDialogButtonBox.StandardButton.Ok)
+        action.setText('Verificar entrega agora' if state['active'] else 'Retirar mídia NoCloud…')
+        dialog.finish()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if state['active']:
+            self.owner.work(lambda manager: cloud_init.verify_delivery(manager, identifier),
+                            lambda report: QMessageBox.information(self, 'Perfil conferido no convidado', self.cloud_report(report)))
+        elif self.owner.confirm('Retirar a mídia NoCloud? A VM mantém as configurações que já aplicou. Uma nova mídia terá outra identidade de instância.'):
+            self.execute(lambda manager: cloud_init.remove(manager, identifier))
+
+    @staticmethod
+    def cloud_report(result):
+        states = {'done': 'Concluído', 'running': 'Executando', 'error': 'Falhou', 'degraded': 'Concluído com avisos',
+                  'disabled': 'Desativado', 'not run': 'Não executado'}
+        lines = [result['checked_at'], 'Cloud-init · ' + states.get(result['status'], 'Estado desconhecido')]
+        for key, label in (('received', 'Instância da mídia'), ('hostname', 'Nome configurado'),
+                           ('key', 'Chave pública nos dados recebidos'), ('network_settings', 'Parâmetros de rede recebidos'),
+                           ('ipv4', 'Endereço IPv4 observado')):
+            value = result.get(key)
+            verdict = 'Conferido' if value is True else 'Divergente' if value is False else 'Não observado'
+            lines.append(f'{label} · {verdict}')
+        return '\n'.join(lines)
+
+    def create_cloud_profile(self, identifier):
+        dialog = Form('Preparar dados iniciais do convidado', self)
+        hostname = QLineEdit()
+        hostname.setPlaceholderText('servidor-lab')
+        network = QComboBox()
+        for row in self.data['interfaces']:
+            if row['mac']:
+                network.addItem(f"{row['mac']} · {row['kind']}", row['mac'])
+        pool = QComboBox()
+        pool.addItems([row['name'] for row in self.data['pools'] if row['active'] and row['name'] != 'linuxbr-vm-state'])
+        dhcp = QCheckBox('Obter IPv4 automaticamente por DHCP')
+        dhcp.setChecked(True)
+        ip = QLineEdit()
+        ip.setPlaceholderText('192.168.122.20/24')
+        gateway = QLineEdit()
+        dns = QLineEdit()
+        key = QLineEdit()
+        key.setPlaceholderText('ssh-ed25519 AAAA…')
+
+        def toggle(value):
+            for field in (ip, gateway, dns):
+                field.setEnabled(not value)
+
+        dhcp.toggled.connect(toggle)
+        toggle(True)
+        for label, field in (('Nome do computador', hostname), ('Armazenamento da mídia', pool),
+                             ('Adaptador de rede', network), ('', dhcp), ('IPv4 com prefixo', ip),
+                             ('Gateway IPv4', gateway), ('DNS separados por vírgulas', dns),
+                             ('Chave pública SSH da conta inicial', key)):
+            dialog.form.addRow(label, field)
+        hint = QLabel('Use uma imagem Linux preparada para NoCloud. Para consultar o resultado, inicie o convidado '
+                      'com o agente QEMU habilitado e volte a esta tela.')
+        hint.setWordWrap(True)
+        dialog.body.addWidget(hint)
+        apply = dialog.controls.button(QDialogButtonBox.StandardButton.Ok)
+        apply.setEnabled(bool(network.count() and pool.count()))
+        apply.setText('Preparar mídia')
+        dialog.finish()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        request = {'hostname': hostname.text(), 'mac': network.currentData(), 'dhcp': dhcp.isChecked(),
+                   'address': ip.text(), 'gateway': gateway.text(), 'dns': dns.text(), 'key': key.text()}
+        try:
+            cloud_init.settings(request)
+        except ValueError as error:
+            QMessageBox.warning(self, 'Perfil NoCloud inválido', str(error))
+            return
+        path = pool.currentText()
+        self.execute(lambda manager: cloud_init.populate(manager, identifier, path, request))
+
+    def review_pci(self, state):
+        identifier = self.row['id']
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Preparar atribuição de PCI ou GPU')
+        dialog.resize(890, 540)
+        layout = QVBoxLayout(dialog)
+        note = QLabel('Selecione um grupo IOMMU para conferir suas funções. A atribuição usa grupos completos '
+                      'reservados ao VFIO. O gerenciador mantém os drivers ativos do hospedeiro.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        devices = table(['Grupo IOMMU', 'Endereço PCI', 'Dispositivo', 'Driver vinculado', 'VM atribuída'])
+        devices.setAccessibleName('Inventário PCI e vínculos de driver do hospedeiro')
+        rows = []
+        for group in state['groups']:
+            for device in group['devices']:
+                rows.append({'group': group, 'group_id': group['id'], 'address': device['bdf'], 'model': device['model'],
+                             'driver': device['driver'] or 'Indisponível', 'guests': ', '.join(device['guests']) or '—'})
+        populate(devices, rows, ['group_id', 'address', 'model', 'driver', 'guests'])
+        layout.addWidget(devices, 1)
+        details = QLabel()
+        details.setWordWrap(True)
+        details.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(details)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        attach = buttons.addButton('Atribuir grupo…', QDialogButtonBox.ButtonRole.ActionRole)
+        remove = buttons.addButton('Remover atribuição…', QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        change = {}
+
+        def selection():
+            item = selected(devices)
+            group = item['group'] if item else None
+            attach.setEnabled(bool(group and group['eligible'] and not state['active']))
+            remove.setEnabled(bool(state['attached']) and not state['active'])
+            if not group:
+                message = 'O hospedeiro não informou dispositivos PCI.'
+            elif state['active']:
+                message = 'Desligue a VM antes de alterar as atribuições de PCI.'
+            elif group['detail']:
+                message = group['detail']
+            else:
+                message = 'Grupo pronto para a definição persistente. Depois de desligar a VM, a retirada libera '
+                message += 'a atribuição. A reserva ao VFIO continua configurada no hospedeiro.'
+            details.setText(message)
+
+        def choose_attach():
+            group = selected(devices)['group']
+            functions = ', '.join(device['bdf'] for device in group['devices'])
+            if self.owner.confirm(f'Atribuir todas as funções PCI do grupo {group["id"]} à VM?\n{functions}'):
+                change.update(action='attach', key=group['id'], mark=group['mark'])
+                dialog.accept()
+
+        def choose_remove():
+            key, accepted = QInputDialog.getItem(dialog, 'Remover atribuição PCI', 'Grupo na configuração da VM',
+                                                 state['attached'], editable=False)
+            if accepted and self.owner.confirm(f'Retirar o grupo {key} da VM? A reserva do driver no hospedeiro é preservada.'):
+                change.update(action='remove', key=key)
+                dialog.accept()
+
+        devices.itemSelectionChanged.connect(selection)
+        attach.clicked.connect(choose_attach)
+        remove.clicked.connect(choose_remove)
+        selection()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if change['action'] == 'attach':
+                self.execute(lambda manager: pci_devices.attach(manager, identifier, change['key'], change['mark']))
+            else:
+                self.execute(lambda manager: pci_devices.detach(manager, identifier, change['key']))
+
     def edit_nic(self,item):
         dialog=Form('Adaptador de rede',self);kind=QComboBox()
         for label,value in [('Rede virtual','network'),('Ponte existente no hospedeiro','bridge'),('NAT do processo QEMU','user')]:kind.addItem(label,value)
@@ -241,9 +554,159 @@ class Editor(QDialog):
         item=selected(self.nics)
         if item and self.owner.confirm('Remover este adaptador da configuração da VM?'):self.execute(lambda m:m.set_interface(self.row['id'],item['index'],{},True))
 
+    def interface_firewall(self):
+        adapter = selected(self.nics)
+        if not adapter:
+            return
+        identifier, mac = self.row['id'], adapter['mac'].lower()
+        self.owner.work(lambda manager: adapter_filters.review(manager, identifier, mac),
+                        lambda state: self.review_firewall(identifier, mac, state), quiet=True)
+
+    def review_firewall(self, identifier, mac, state):
+        dialog = Form(f'Firewall do adaptador {mac}', self)
+        label = QLabel('Bloqueie o tráfego direto de convidados identificados por endereço MAC. '
+                       'Confira a comunicação entre os convidados depois de iniciar as VMs.')
+        label.setWordWrap(True)
+        dialog.body.insertWidget(0, label)
+        peers = QListWidget()
+        peers.setAccessibleName('Convidados da mesma rede a bloquear')
+        known = set()
+        for peer in state['peers']:
+            key = peer['mac']
+            known.add(key)
+            entry = QListWidgetItem(peer['name'] + ' · ' + key, peers)
+            entry.setData(Qt.ItemDataRole.UserRole, key)
+            entry.setCheckState(Qt.CheckState.Checked if key in state['rules'] else Qt.CheckState.Unchecked)
+        for key in set(state['rules']) - known:
+            entry = QListWidgetItem('MAC sem convidado identificado · ' + key, peers)
+            entry.setData(Qt.ItemDataRole.UserRole, key)
+            entry.setCheckState(Qt.CheckState.Checked)
+        dialog.form.addRow('Convidados na mesma rede', peers)
+        extra = QLineEdit()
+        extra.setPlaceholderText('00:11:22:33:44:55, 00:11:22:33:44:66')
+        dialog.form.addRow('Outros MACs, separados por vírgula', extra)
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        preview.setAccessibleName('Regras de firewall a aplicar')
+        dialog.body.addWidget(preview, 1)
+        if state['active'] and state['peers']:
+            test = button('Testar comunicação entre convidados…', 'network-connect', dialog.accept)
+            dialog.body.addWidget(test)
+        dialog.finish()
+        apply = dialog.controls.button(QDialogButtonBox.StandardButton.Ok)
+        apply.setText('Aplicar regras')
+        editable = not (state['advanced'] or state['active'])
+        peers.setEnabled(editable)
+        extra.setEnabled(editable)
+        proposed = []
+
+        def render():
+            selected_macs = [peers.item(i).data(Qt.ItemDataRole.UserRole)
+                             for i in range(peers.count()) if peers.item(i).checkState() == Qt.CheckState.Checked]
+            selected_macs += [value for value in extra.text().split(',') if value.strip()]
+            try:
+                proposed[:] = adapter_filters.peer_addresses(selected_macs, mac)
+            except ValueError as error:
+                apply.setEnabled(False)
+                preview.setPlainText(str(error))
+                return
+            apply.setEnabled(editable and proposed != state['rules'])
+            lines = []
+            if state['advanced']:
+                lines.append('Filtro externo preservado · ' + state['name'])
+            elif state['active']:
+                lines.append('Desligue a VM para alterar as regras persistentes do adaptador.')
+            lines.extend(f'Entrada e saída diretas bloqueadas · {address}' for address in proposed)
+            if not proposed and not state['advanced']:
+                lines.append('Nenhum bloqueio por MAC configurado.')
+            preview.setPlainText('\n'.join(lines))
+
+        peers.itemChanged.connect(render)
+        extra.textChanged.connect(render)
+        render()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if state['active']:
+            self.test_adapter_peer(identifier, mac, state['peers'])
+        elif editable:
+            self.execute(lambda manager: adapter_filters.apply(manager, identifier, mac, state['adapter'], proposed))
+
+    def test_adapter_peer(self, identifier, mac, peers):
+        options = {f"{peer['name']} · {peer['mac']}": peer for peer in peers}
+        choice, accepted = QInputDialog.getItem(self, 'Testar comunicação', 'Convidado da mesma rede', list(options), editable=False)
+        if not accepted:
+            return
+        peer = options[choice]
+
+        def show(result):
+            response = 'Houve resposta de ping.' if result['replies'] else 'Nenhuma resposta de ping.'
+            active = 'Filtro presente no adaptador em execução.' if result['filter_active'] else 'Adaptador em execução sem filtro.'
+            QMessageBox.information(self, 'Comunicação entre convidados',
+                                    f"{result['source']} → {result['peer']}\n{response}\n{active}")
+
+        self.owner.work(lambda manager: adapter_filters.peer_test(manager, identifier, mac, peer['id'], peer['mac']), show, quiet=True)
+
     def detach(self):
         item=selected(self.disks)
         if item and self.owner.confirm('Desconectar este dispositivo? O arquivo do disco será preservado.'):self.execute(lambda m:m.storage_action(self.row['id'],'detach',item))
+
+    def disk_limits(self):
+        item = selected(self.disks)
+        if not item or item['device'] != 'disk':
+            return
+        identifier = self.row['id']
+        target = item['target_label']
+        self.owner.work(lambda manager: operations.disk_limits(manager, identifier, target),
+                        lambda state: self.edit_disk_limits(identifier, target, state), quiet=True)
+
+    def edit_disk_limits(self, identifier, target, state):
+        dialog = Form(f'Limites do disco {target}', self)
+        fields = {}
+        editable = not (state['active'] or state['advanced'])
+        dialog.form.addRow(QLabel('Configuração persistente · 0 significa sem limite individual'))
+        for key, caption in operations.DISK_LIMITS.items():
+            field = QLineEdit(state['configured'][key])
+            field.setMaxLength(16)
+            field.setReadOnly(not editable)
+            dialog.form.addRow(caption, field)
+            fields[key] = field
+        if state['active'] and state['effective'] is not None:
+            dialog.form.addRow(QLabel('Limites em vigor na VM'))
+            effective = state['effective']
+            for key, caption in operations.DISK_LIMITS.items():
+                limit = effective.get(key, 0)
+                sample = state['rates'].get(key)
+                label = str(limit) if limit else 'Sem limite individual'
+                if sample is not None:
+                    label += f' · observado {sample:.1f}/s'
+                    if limit and sample >= 0.9 * limit:
+                        label += ' · próximo do limite'
+                dialog.form.addRow(caption, QLabel(label))
+            for key, caption in [('total_iops_sec', 'Operações totais por segundo'),
+                                 ('total_bytes_sec', 'Bytes totais por segundo')]:
+                if effective.get(key):
+                    dialog.form.addRow(caption, QLabel(str(effective[key])))
+        note = ('Desligue a VM para alterar a configuração persistente.' if state['active'] else
+                'Os limites serão lidos pelo hospedeiro ao iniciar a VM.')
+        if state['active'] and state['effective'] is None:
+            note += ' O hospedeiro não informou os limites em vigor.'
+        if state['advanced']:
+            note += ' Este disco usa limites avançados ou em grupo. Consulte a aba Avançado.'
+        if state['rates']:
+            note += ' A atividade observada é estimada a partir dos contadores de I/O em uma amostra de um segundo.'
+        status = QLabel(note)
+        status.setWordWrap(True)
+        dialog.body.addWidget(status)
+        if not editable:
+            close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            close.rejected.connect(dialog.reject)
+            dialog.body.addWidget(close)
+            dialog.exec()
+            return
+        dialog.finish()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            values = {key: field.text() for key, field in fields.items()}
+            self.execute(lambda manager: operations.set_disk_limits(manager, identifier, target, state['source'], values))
 
     def iso(self):
         if self.owner.uri in ('qemu:///system','qemu:///session'):
@@ -296,6 +759,7 @@ class Window(QMainWindow):
         if profile>=0:self.host_profile.setCurrentIndex(profile)
         row.addWidget(button('Preferências','configure',self.configure))
         row.addWidget(button('Orçamento de recursos','view-statistics',self.resource_budget))
+        row.addWidget(button('Manutenção do host…', 'preferences-system', self.maintenance_plan))
         def profile_changed():
             value=self.host_profile.currentData();self.address.setVisible(not bool(value));self.address.setText(value or 'qemu+ssh://usuario@servidor/system')
         self.host_profile.activated.connect(profile_changed)
@@ -331,11 +795,17 @@ class Window(QMainWindow):
             transfer.addAction(QIcon.fromTheme(icon),caption,callback)
         transfer.addSeparator()
         self.vm_controls['export_vm'] = transfer.addAction(QIcon.fromTheme('document-export'),'Exportar VM completa…',self.export_bundle)
+        self.vm_controls['export_ovf'] = transfer.addAction(QIcon.fromTheme('document-export'),'Exportar pacote OVF…',self.export_ovf)
         self.vm_controls['export_xml'] = transfer.addAction(QIcon.fromTheme('text-xml'),'Exportar definição XML…',self.export_definition)
         more_button = QPushButton(QIcon.fromTheme('view-more'),'Mais ações')
         more = QMenu(more_button);more_button.setMenu(more);row.addWidget(more_button)
+        more.addAction(QIcon.fromTheme('view-list-tree'), 'Sequência de partida…', self.startup_sequence)
+        more.addSeparator()
         for caption,icon,key,callback in [('Desempenho…','utilities-system-monitor','performance',self.performance),
                  ('Clonar…','edit-copy','clone',self.clone),
+                 ('Criar laboratório com discos descartáveis…','applications-education','create_lab',self.create_lab),
+                 ('Encerrar exercício do laboratório…','media-playback-stop','finish_lab',self.finish_lab),
+                 ('Backup programado do convidado…','preferences-system-backup','backup_job',self.configure_backup_job),
                  ('Criar acesso temporário…','dialog-password','lab_access',self.lab_access),
                  ('Delegar mídia ISO…','media-optical','delegate_media',self.delegate_media),
                  ('Checar destino da migração…','network-connect','migration_check',self.migration_check),
@@ -375,12 +845,13 @@ class Window(QMainWindow):
         except OSError as error:QMessageBox.warning(self,'Editor não disponível',str(error));return False
         return True
 
-    def work(self,operation,done=None,failed=None,transfer=False,quiet=False):
+    def work(self,operation,done=None,failed=None,transfer=False,quiet=False,task_hint=None):
         if self.tasks:return
         task=Task(self.uri,operation,self.manager);self.tasks.add(task);self.pages.setEnabled(False)
         progress=None
-        if transfer:
-            progress=QProgressDialog('Copiando e conferindo arquivos da VM…','Cancelar',0,100,self);progress.setWindowTitle('Transferência de máquina virtual');progress.setWindowModality(Qt.WindowModality.WindowModal);progress.setMinimumDuration(0);progress.setAutoClose(False);progress.setAutoReset(False);progress.canceled.connect(task.requestInterruption);task.progress.connect(progress.setValue);progress.show()
+        if transfer or task_hint:
+            caption, message = task_hint or ('Transferência de máquina virtual', 'Copiando e conferindo arquivos da VM…')
+            progress=QProgressDialog(message,'Cancelar',0,100,self);progress.setWindowTitle(caption);progress.setWindowModality(Qt.WindowModality.WindowModal);progress.setMinimumDuration(0);progress.setAutoClose(False);progress.setAutoReset(False);progress.canceled.connect(task.requestInterruption);task.progress.connect(progress.setValue);progress.show()
         results=[]
         def success(result):
             try:
@@ -453,7 +924,7 @@ class Window(QMainWindow):
         vm = selected(self.vms)
         enabled = set()
         if vm:
-            enabled.update(('settings','export_xml','migrate','migration_check','performance'))
+            enabled.update(('settings','export_xml','migrate','migration_check','performance','backup_job'))
             if vm['active']:
                 enabled.update(('console','shutdown','reboot','save','poweroff','lab_access'))
                 if vm['state'] == backend.STATES[3]:
@@ -461,11 +932,106 @@ class Window(QMainWindow):
                 elif vm['state'] in (backend.STATES[1], backend.STATES[2]):
                     enabled.add('pause')
             else:
-                enabled.update(('start','clone','replica','remove','export_vm'))
+                enabled.update(('start','clone','replica','remove','export_vm','export_ovf','create_lab','finish_lab'))
                 if self.uri == 'qemu:///system':
                     enabled.add('delegate_media')
         for key,control in self.vm_controls.items():
             control.setEnabled(key in enabled)
+
+    def maintenance_plan(self):
+        if self.tasks or self.uri == 'test:///default':
+            return
+        hosts = [self.host_profile.itemData(index) for index in range(self.host_profile.count())]
+        hosts = [uri for uri in hosts if uri and uri.startswith('qemu+ssh://')]
+        self.work(lambda manager: host_maintenance.plan(manager, hosts), self.review_host_maintenance, quiet=True)
+
+    @staticmethod
+    def maintenance_status(report):
+        if report['free']:
+            result = 'Hospedeiro livre · nenhuma VM em execução ou configurada para início automático.'
+        else:
+            result = 'Aguarde para iniciar a manutenção.'
+            if report['active']:
+                result += '\nEm execução · ' + ', '.join(report['active'])
+            if report['autostart']:
+                result += '\nCom início automático · ' + ', '.join(report['autostart'])
+        return result + '\nVerificação · ' + report['checked_at']
+
+    def review_host_maintenance(self, plan):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Preparar manutenção do hospedeiro')
+        dialog.resize(1030, 540)
+        body = QVBoxLayout(dialog)
+        status = QLabel(self.maintenance_status(plan))
+        status.setTextFormat(Qt.TextFormat.PlainText)
+        status.setWordWrap(True)
+        body.addWidget(status)
+        list_view = table(['Máquina', 'Estado', 'Destino', 'Conferência'])
+        list_view.setAccessibleName('VMs afetadas e destinos da manutenção de host')
+        rows = []
+        for guest in plan['guests']:
+            for candidate in guest['targets'] or [None]:
+                rows.append({'name': guest['name'], 'guest': guest, 'candidate': candidate, 'state': guest['state'],
+                             'address': candidate['destination'] if candidate else 'Nenhum destino cadastrado',
+                             'eligible': ('Elegível' if candidate['ready'] else 'Revisar requisitos') if candidate else '—'})
+        populate(list_view, rows, ['name', 'state', 'address', 'eligible'])
+        body.addWidget(list_view, 1)
+        notes = QPlainTextEdit()
+        notes.setMaximumHeight(105)
+        notes.setReadOnly(True)
+        notes.setAccessibleName('Detalhes da compatibilidade do destino')
+        body.addWidget(notes)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        migrate = buttons.addButton('Migrar para este destino…', QDialogButtonBox.ButtonRole.ActionRole)
+        verify = buttons.addButton('Verificar se o host está livre', QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.rejected.connect(dialog.reject)
+        body.addWidget(buttons)
+        request = {}
+
+        def current():
+            entry = selected(list_view)
+            candidate = entry['candidate'] if entry is not None else None
+            migrate.setEnabled(bool(candidate and candidate['ready']))
+            if candidate:
+                notes.setPlainText('\n'.join(candidate['notes']))
+            else:
+                notes.setPlainText('Cadastre hospedeiros por SSH para comparar destinos.' if entry else 'Nenhuma VM cadastrada.')
+
+        def move():
+            entry = selected(list_view)
+            request.update(action='migrate', **entry)
+            dialog.accept()
+
+        def check():
+            request['action'] = 'verify'
+            dialog.accept()
+
+        list_view.itemSelectionChanged.connect(current)
+        migrate.clicked.connect(move)
+        verify.clicked.connect(check)
+        current()
+        self.editors.append(dialog)
+        try:
+            dialog.exec()
+        finally:
+            self.editors.remove(dialog)
+        if request.get('action') == 'verify':
+            def summary(report):
+                text = self.maintenance_status(report)
+                self.events.appendPlainText(text)
+                message = QMessageBox(self)
+                message.setWindowTitle('Verificação do hospedeiro')
+                message.setTextFormat(Qt.TextFormat.PlainText)
+                message.setText(text)
+                message.exec()
+            self.work(host_maintenance.check_free, summary, quiet=True)
+        elif request.get('action') == 'migrate':
+            guest, candidate = request['guest'], request['candidate']
+            if candidate['mode'] == 'offline-copy':
+                self.offline_transfer(guest, replica=False, recommendation=candidate)
+            elif self.confirm(f"Migrar {guest['name']} em execução para {candidate['destination']}?"):
+                self.work(lambda manager: host_maintenance.migrate_shared(manager, guest['id'], candidate['destination']),
+                          lambda _: self.maintenance_plan())
 
     def performance(self):
         vm = selected(self.vms)
@@ -668,6 +1234,35 @@ class Window(QMainWindow):
             dialog=Editor(self,row,data);self.editors.append(dialog);dialog.finished.connect(lambda _:self.editors.remove(dialog));dialog.show()
         self.work(lambda m:dict(xml=m.xml(row['id']),interfaces=m.interfaces(row['id']),storage=m.storage(row['id']),snapshots=m.snapshots(row['id']),networks=m.networks(),pools=m.pools()),loaded)
 
+    def startup_sequence(self):
+        if self.tasks:
+            return
+        try:
+            steps = operations.read_sequence(self.uri)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, 'Sequência de partida', str(error))
+            return
+        dialog = StartupSequence(self, self.data.get('domains', []), steps)
+        self.editors.append(dialog)
+        try:
+            dialog.exec()
+        finally:
+            self.editors.remove(dialog)
+        if not dialog.run_after_save:
+            return
+
+        def show(results):
+            output = '\n'.join(f"{item['name']} · {item['detail']}" for item in results)
+            self.events.appendPlainText(output)
+            message = QMessageBox(self)
+            message.setWindowTitle('Resultado da sequência de partida')
+            message.setTextFormat(Qt.TextFormat.PlainText)
+            message.setText(output)
+            message.exec()
+
+        self.work(lambda manager: operations.startup_sequence(manager, dialog.steps), show,
+                  task_hint=('Sequência de partida', 'Aguardando as condições de prontidão das VMs…'))
+
     def console(self):
         row=selected(self.vms)
         if row:
@@ -773,6 +1368,140 @@ class Window(QMainWindow):
         except ValueError as error:QMessageBox.warning(self,'Nome inválido',str(error));return
         if not self.confirm('Exportar a VM desligada com discos, firmware e TPM? A cópia contém dados privados e deve ser guardada em local protegido.'):return
         self.work(lambda m:m.export_bundle(row['id'],str(Path(parent)/name)),lambda result:QMessageBox.information(self,'Cópia concluída',result['path']),transfer=True)
+
+    def export_ovf(self):
+        row = selected(self.vms)
+        if not row:
+            return
+
+        def choose(specification):
+            dialog = Form('Exportar pacote OVF', self)
+            name = QLineEdit(row['name'] + '-OVF')
+            dialog.form.addRow('Nome da nova pasta', name)
+            summary = QLabel(specification['summary'])
+            dialog.form.addRow(summary)
+            notes = QPlainTextEdit(specification['instructions'])
+            notes.setAccessibleName('Ajustes para importar em outro hipervisor')
+            notes.setReadOnly(True)
+            dialog.body.addWidget(notes, 1)
+            dialog.finish()
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            try:
+                folder = backend.checked_name(name.text().strip())
+            except ValueError as error:
+                QMessageBox.warning(self, 'Exportação OVF', str(error))
+                return
+            parent = QFileDialog.getExistingDirectory(self, 'Escolher onde criar o pacote OVF')
+            if not parent:
+                return
+            self.work(lambda manager: ovf.export(manager, row['id'], Path(parent) / folder),
+                      lambda result: QMessageBox.information(self, 'Pacote OVF pronto', result['path']), transfer=True)
+
+        self.work(lambda manager: ovf.import_profile(manager, row['id']), choose, quiet=True)
+
+    def create_lab(self):
+        row = selected(self.vms)
+        if not row:
+            return
+        dialog = Form('Criar laboratório a partir da VM', self)
+        name = QLineEdit(row['name'] + ' - laboratório')
+        pool = QComboBox()
+        pool.addItems([item['name'] for item in self.data.get('pools', []) if item['active']])
+        lifecycle = QComboBox()
+        lifecycle.addItem('Descartar alterações dos discos ao encerrar o exercício', 'discard')
+        lifecycle.addItem('Guardar alterações para continuar depois', 'keep')
+        dialog.form.addRow('Nome do laboratório', name)
+        dialog.form.addRow('Armazenamento', pool)
+        dialog.form.addRow('Destino das alterações', lifecycle)
+        note = QLabel('O laboratório usa uma cópia dedicada dos discos como base e grava em camadas próprias. '
+                      'A VM escolhida continua disponível para uso independente após a cópia.')
+        note.setWordWrap(True)
+        dialog.body.addWidget(note)
+        dialog.controls.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(pool.count()))
+        dialog.finish()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        request = row['id'], pool.currentText(), name.text().strip(), lifecycle.currentData()
+
+        def ready(result):
+            QMessageBox.information(self, 'Laboratório pronto',
+                                    f"{result['name']} · {result['layers']} camada(s) de gravação.")
+            self.refresh()
+
+        self.work(lambda manager: lab_disks.create(manager, *request), ready,
+                  task_hint=('Preparar laboratório', 'Copiando a máquina-modelo e preparando as camadas…'))
+
+    def finish_lab(self):
+        row = selected(self.vms)
+        if not row:
+            return
+
+        def confirm(info):
+            explanation = ('Encerrar e descartar as alterações feitas nos discos deste laboratório? '
+                           'O próximo uso começará nas imagens-base.' if info['lifecycle'] == 'discard' else
+                           'Encerrar o exercício mantendo as alterações nos discos?')
+            if not self.confirm(explanation):
+                return
+
+            def ready(result):
+                text = ('Alterações preservadas no laboratório.' if result['preserved'] else
+                        f"{result['replaced']} camada(s) substituída(s) por discos de exercício vazios.")
+                if result['leftover']:
+                    text += '\nCamadas anteriores mantidas no armazenamento · ' + ', '.join(result['leftover'])
+                QMessageBox.information(self, 'Exercício encerrado', text)
+                self.refresh()
+
+            self.work(lambda manager: lab_disks.finish(manager, row['id']), ready)
+
+        self.work(lambda manager: lab_disks.summary(manager, row['id']), confirm, quiet=True)
+
+    def configure_backup_job(self):
+        row = selected(self.vms)
+        if not row:
+            return
+        path = QFileDialog.getExistingDirectory(self, 'Escolher destino dos backups da VM')
+        if not path:
+            return
+        dialog = Form('Backup programado do convidado', self)
+        mode = QComboBox()
+        mode.addItem('Somente quando o convidado estiver desligado', 'stopped')
+        mode.addItem('Desligar normalmente, copiar e retomar', 'graceful')
+        mode.addItem('Confirmar consistência da aplicação, desligar, copiar e retomar', 'application')
+        calendar = QLineEdit('*-*-* 02:00:00')
+        dialog.form.addRow('Máquina virtual', QLabel(row['name']))
+        dialog.form.addRow('Consistência e disponibilidade', mode)
+        dialog.form.addRow('Agenda do systemd', calendar)
+        note = QLabel('O backup inclui os discos e o estado persistente compatível. Os modos de desligamento '
+                      'interrompem serviços até o retorno da VM. A opção de aplicação exige o agente QEMU e '
+                      'os programas de preparação e retomada configurados pelo administrador do convidado.')
+        note.setWordWrap(True)
+        dialog.body.addWidget(note)
+        manual = dialog.controls.addButton('Executar agora', QDialogButtonBox.ButtonRole.ActionRole)
+        manual.clicked.connect(lambda: dialog.done(2))
+        save = dialog.controls.button(QDialogButtonBox.StandardButton.Ok)
+        save.setText('Agendar')
+        dialog.finish()
+        decision = dialog.exec()
+        if decision not in (QDialog.DialogCode.Accepted, 2):
+            return
+        selected_mode = mode.currentData()
+        if selected_mode != 'stopped' and not self.confirm('Permitir desligamento normal e retomada automática para esta cópia?'):
+            return
+        if decision == QDialog.DialogCode.Accepted:
+            data = self.uri, row['id'], path, selected_mode, calendar.text().strip()
+            self.work(lambda _: vm_backup.schedule(*data), lambda task: QMessageBox.information(
+                self, 'Backup programado', f"Tarefa {task['id']} disponível no Agendador de Tarefas."))
+            return
+
+        def run(manager):
+            destination = Path(path).resolve(strict=True)
+            identity = vm_backup.destination_identity(destination)
+            with vm_backup.copy_lock(manager.uri, row['id']):
+                return vm_backup.backup(manager, row['id'], destination, selected_mode, identity)
+
+        self.work(run, lambda result: QMessageBox.information(self, 'Backup concluído', result['path']),
+                  task_hint=('Backup da VM', 'Preparando a cópia e aguardando o retorno do convidado…'))
 
     def import_bundle(self):
         path=QFileDialog.getExistingDirectory(self,'Selecione a pasta que contém manifest.json e os discos')
@@ -1039,7 +1768,7 @@ class Window(QMainWindow):
             return
         self.offline_transfer(row, replica=True)
 
-    def offline_transfer(self, row, replica):
+    def offline_transfer(self, row, replica, recommendation=None):
         title = 'Réplica offline' if replica else 'Migrar VM com discos'
         hosts = [self.host_profile.itemData(index) for index in range(self.host_profile.count())]
         hosts = [host for host in hosts if host and host.startswith('qemu+ssh://') and host != self.uri]
@@ -1052,6 +1781,10 @@ class Window(QMainWindow):
         pool = QLineEdit()
         name = QLineEdit(row['name'] + ('-replica' if replica else ''))
         network = QLineEdit()
+        if recommendation:
+            destination.setCurrentText(recommendation['destination'])
+            pool.setText(recommendation['pool'])
+            network.setText(recommendation['network'])
         for label, widget in [('Hospedeiro', destination), ('Local dos discos no destino', pool),
                               ('Nome no destino', name),
                               ('Rede isolada ativa no destino' if replica else 'Rede ativa no destino (VM com adaptadores)', network)]:

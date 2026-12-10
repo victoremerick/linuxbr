@@ -6,6 +6,7 @@ import ntpath
 import os
 from pathlib import Path
 import select
+import shlex
 import signal
 import subprocess
 import time
@@ -13,7 +14,9 @@ import time
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                              QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
+from desktop_jobs import Query
 from windows_games import details_uri
+import windows_gpu
 import windows_runner as runner
 
 
@@ -35,9 +38,10 @@ def valid_path(path):
 
 
 def checked(data):
-    if (not isinstance(data,dict) or set(data) != {'renderer','window'} or
+    if (not isinstance(data,dict) or not {'renderer','window'} <= set(data) <= {'renderer','window','gpu'} or
             not isinstance(data['renderer'],str) or data['renderer'] not in RENDERERS or
-            data['window'] not in WINDOWS):
+            data['window'] not in WINDOWS or ('gpu' in data and (not isinstance(data['gpu'], str)
+                                                               or not windows_gpu.GPU_ID.fullmatch(data['gpu'])))):
         raise ValueError('Selecione um renderizador e uma resolução oferecidos.')
     return dict(data)
 
@@ -87,6 +91,10 @@ def apply_launch(identifier, environment, filename, argv, env):
     executable = registered_executable(identifier, environment, filename)
     settings = read(identifier)['current']
     env[PROGRAM_MARKER] = identifier
+    if settings.get('gpu'):
+        for variable in windows_gpu.GPU_VARIABLES:
+            env.pop(variable, None)
+        env.update(windows_gpu.selection(settings['gpu']))
     if settings['renderer'] == 'wined3d':
         env['WINEDLLOVERRIDES'] = 'd3d9,d3d10core,d3d11,dxgi=b'
     if settings['window'] != 'normal':
@@ -163,6 +171,24 @@ def close_program(identifier):
             os.close(fd)
 
 
+def gpu_options(form):
+    combo = QComboBox()
+    combo.addItem('Usar a GPU selecionada pelo sistema', None)
+    for card in windows_gpu.available():
+        role = 'GPU padrão do sistema' if card['default'] else 'GPU adicional'
+        combo.addItem(f"{card['name']} · {role}", card['id'])
+    combo.setEnabled(combo.count() > 1)
+    form.addRow('&GPU', combo)
+    return combo
+
+
+def graphics_selection(renderer, window, gpu):
+    result = dict(renderer=renderer.currentData(), window=window.currentData())
+    if gpu.currentData():
+        result['gpu'] = gpu.currentData()
+    return result
+
+
 class GraphicsOptions(QDialog):
     def __init__(self, identifier, parent=None):
         super().__init__(parent)
@@ -184,6 +210,7 @@ class GraphicsOptions(QDialog):
             self.window.addItem('Abrir normalmente' if choice=='normal' else f'Janela de recuperação {choice}',choice)
         form.addRow('&Renderizador',self.renderer)
         form.addRow('&Modo de exibição',self.window)
+        self.gpu = gpu_options(form)
         body.addLayout(form)
         self.status = QLabel('')
         self.status.setWordWrap(True)
@@ -206,6 +233,7 @@ class GraphicsOptions(QDialog):
     def load(self, settings):
         self.renderer.setCurrentIndex(self.renderer.findData(settings['renderer']))
         self.window.setCurrentIndex(self.window.findData(settings['window']))
+        self.gpu.setCurrentIndex(max(0, self.gpu.findData(settings.get('gpu'))))
 
     def commit(self, restart):
         if restart and QMessageBox.question(self,'Reabrir o programa',
@@ -214,7 +242,7 @@ class GraphicsOptions(QDialog):
                 QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Yes:
             return
         try:
-            save(self.identifier,dict(renderer=self.renderer.currentData(),window=self.window.currentData()))
+            save(self.identifier, graphics_selection(self.renderer, self.window, self.gpu))
             if restart:
                 close_program(self.identifier)
         except (OSError, ValueError) as error:
@@ -224,9 +252,12 @@ class GraphicsOptions(QDialog):
         self.accept()
 
 
-def steam_option(renderer, window):
+def steam_option(renderer, window, gpu=None):
     settings = checked({'renderer':renderer,'window':window})
     parts = []
+    if gpu:
+        configured = windows_gpu.selection(gpu)
+        parts.extend(key + '=' + shlex.quote(value) for key, value in configured.items())
     if settings['renderer'] == 'wined3d':
         parts.append('PROTON_USE_WINED3D=1')
     if settings['window'] != 'normal':
@@ -239,6 +270,8 @@ class SteamGraphics(QDialog):
     def __init__(self, game, has_gamescope, parent=None):
         super().__init__(parent)
         details_uri(game['id'])
+        self.game = game['id']
+        self.observation = None
         self.path = valid_path(runner.data_root()/'steam-graphics'/f"{game['id']}.json")
         self.state = read_settings(self.path)
         self.has_gamescope = has_gamescope
@@ -266,6 +299,7 @@ class SteamGraphics(QDialog):
             body.addWidget(notice)
         form.addRow('&Renderizador',self.renderer)
         form.addRow('&Modo de exibição',self.window)
+        self.gpu = gpu_options(form)
         self.option = QPlainTextEdit()
         self.option.setReadOnly(True)
         self.option.setFixedHeight(54)
@@ -276,6 +310,9 @@ class SteamGraphics(QDialog):
         self.previous = QPushButton('Carregar opção anterior')
         self.previous.clicked.connect(lambda:self.load(self.state['previous']))
         body.addWidget(self.previous,alignment=Qt.AlignmentFlag.AlignLeft)
+        self.observe = QPushButton('Ver GPU em uso')
+        self.observe.clicked.connect(self.observe_game)
+        body.addWidget(self.observe, alignment=Qt.AlignmentFlag.AlignLeft)
         self.status = QLabel('')
         self.status.setWordWrap(True)
         body.addWidget(self.status)
@@ -288,23 +325,32 @@ class SteamGraphics(QDialog):
         body.addWidget(actions)
         self.renderer.currentIndexChanged.connect(self.update_option)
         self.window.currentIndexChanged.connect(self.update_option)
+        self.gpu.currentIndexChanged.connect(self.update_option)
         self.load(self.state['current'])
 
     def load(self, value):
         window = value['window'] if self.has_gamescope else 'normal'
         self.renderer.setCurrentIndex(self.renderer.findData(value['renderer']))
         self.window.setCurrentIndex(self.window.findData(window))
+        self.gpu.setCurrentIndex(max(0, self.gpu.findData(value.get('gpu'))))
         self.update_option()
 
     def update_option(self):
-        self.option.setPlainText(steam_option(self.renderer.currentData(),self.window.currentData()) or '%command%')
+        try:
+            self.option.setPlainText(steam_option(self.renderer.currentData(), self.window.currentData(), self.gpu.currentData()) or '%command%')
+        except ValueError as error:
+            self.option.clear()
+            self.copy_button.setEnabled(False)
+            self.status.setText(str(error))
+            return
+        self.copy_button.setEnabled(True)
         previous = self.state['previous']
         self.previous.setEnabled(bool(previous and (self.has_gamescope or previous['window']=='normal')))
         self.status.clear()
 
     def copy_option(self):
         try:
-            settings = dict(renderer=self.renderer.currentData(),window=self.window.currentData())
+            settings = graphics_selection(self.renderer, self.window, self.gpu)
             save_settings(self.path,settings)
             self.state = read_settings(self.path)
         except (OSError,ValueError) as error:
@@ -313,3 +359,31 @@ class SteamGraphics(QDialog):
         QApplication.clipboard().setText(self.option.toPlainText())
         self.update_option()
         self.status.setText('Opção copiada e guardada neste computador. Cole nas propriedades deste jogo na Steam.')
+
+    def observe_game(self):
+        if self.observation is not None:
+            return
+        self.status.setText('Consultando a atividade gráfica do jogo…')
+        self.observe.setEnabled(False)
+        self.observation = Query(lambda: windows_gpu.steam_observed(self.game), self)
+        self.observation.result.connect(self.show_gpu_activity)
+        self.observation.failed.connect(self.status.setText)
+        self.observation.finished.connect(self.observation_finished)
+        self.observation.start()
+
+    def show_gpu_activity(self, devices):
+        if not devices:
+            self.status.setText('Abra o jogo e consulte novamente. A informação depende do driver gráfico.')
+            return
+        self.status.setText('\n'.join(f"{row['address']} · {row['vendor']}:{row['device']} · "
+                                      + ('renderização observada' if row['activity'] else 'dispositivo aberto pelo jogo')
+                                      for row in devices))
+
+    def observation_finished(self):
+        self.observation.deleteLater()
+        self.observation = None
+        self.observe.setEnabled(True)
+
+    def reject(self):
+        if self.observation is None:
+            super().reject()

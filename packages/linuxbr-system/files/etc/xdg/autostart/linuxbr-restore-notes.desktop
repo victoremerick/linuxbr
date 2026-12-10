@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Restaurar rascunhos fixados
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_productivity.py notes --restaurar
+Icon=accessories-text-editor
+OnlyShowIn=KDE;
+NoDisplay=true
+Terminal=false

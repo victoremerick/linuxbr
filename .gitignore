@@ -93,3 +93,6 @@ config.local.sh
 /dist/
 /vm/
 *.log
+
+# Compilacao nativa local
+**/native/build/

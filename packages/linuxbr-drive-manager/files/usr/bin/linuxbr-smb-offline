@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 /usr/lib/linuxbr-drive-manager/smb_offline_ui.py "$@"

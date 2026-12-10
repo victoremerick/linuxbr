@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Identidade do equipamento
+Comment=Consultar e renovar o certificado da organização
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/organization_certificate_page.py
+Icon=document-encrypt
+Terminal=false
+Categories=Settings;System;Security;
+Keywords=identidade;certificado;empresa;organização;renovar;

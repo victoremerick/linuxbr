@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gravador de tela
+Comment=Grave e revise uma janela ou monitor antes de exportar o vídeo
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_recording.py
+Icon=media-record
+Categories=AudioVideo;Video;Recorder;
+Keywords=gravar;tela;filmagem;monitor;áudio;captura;
+Terminal=false
+StartupNotify=true

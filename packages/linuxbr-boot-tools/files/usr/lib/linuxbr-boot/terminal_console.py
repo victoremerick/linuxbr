@@ -185,6 +185,8 @@ def server_features():
         '5': ('Cache de atualizações APT', 'apt-cache-server'),
         '6': ('Serviços DNS e DHCP da rede local', 'lan-services'),
     }
+    if edition() == 'virtualization':
+        entries['7'] = ('Alta disponibilidade de VMs', 'vm-cluster')
     for key, (label, _) in entries.items():
         print(f'{key}. {label}')
     choice = input('Recurso a instalar (Enter para voltar) ').strip()
@@ -650,10 +652,216 @@ def updates():
         run('apt', 'list', '--upgradable')
 
 
+def update_conditions():
+    helper = '/usr/lib/linuxbr-system/snapshot_service.py'
+    try:
+        raw = subprocess.check_output(['/usr/bin/python3', helper, 'conditions'], text=True, timeout=15)
+        data = json.loads(raw)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print('Não foi possível consultar a política. ' + str(error))
+        return
+    policy = data['policy']
+    print('Condições de atualização configuradas')
+    print('Alimentação externa obrigatória quando há bateria ·', 'sim' if policy['ac_required'] else 'não')
+    print('Adiar por conexão tarifada ou com custo desconhecido ·', 'sim' if policy['avoid_metered'] else 'não')
+    print(f"Carga mínima · {policy['minimum_battery']}%")
+    print(f"Espaço livre mínimo · {policy['minimum_free_gib']} GiB")
+    for reason in data['reasons']:
+        print('Adiada · ' + reason)
+    if not confirm('Alterar as condições deste computador?'):
+        return
+    charge = input('Carga mínima em porcentagem (0 desativa, Enter mantém) ').strip()
+    disk = input('Espaço livre mínimo em GiB (0 desativa, Enter mantém) ').strip()
+    for value in (charge, disk):
+        if value and not re.fullmatch(r'[0-9]{1,4}', value):
+            print('Informe um número inteiro para cada mínimo.')
+            return
+    args = ['set-conditions', '--minimum-battery', charge or str(policy['minimum_battery']),
+            '--minimum-free-gib', disk or str(policy['minimum_free_gib'])]
+    for field, option, title in (
+            ('ac_required', '--require-ac', 'Exigir alimentação externa'),
+            ('avoid_metered', '--avoid-metered', 'Adiar por custo de conexão')):
+        response = input(title + ' [s/n, Enter mantém] ').strip().lower()
+        if response not in ('', 's', 'n'):
+            print('Escolha s ou n para cada condição.')
+            return
+        if response == 's' or not response and policy[field]:
+            args.append(option)
+    if run('/usr/bin/python3', helper, *args, admin=True) == 0:
+        print('Condições de atualização salvas.')
+
+
 def power(action):
     label = 'Reiniciar' if action == 'reboot' else 'Desligar'
     if confirm(f'{label} o computador?'):
         run('systemctl', action, admin=True)
+
+
+def export_components():
+    value = input('Novo arquivo para o inventário CycloneDX JSON (Enter para voltar) ').strip()
+    if value:
+        run('/usr/bin/python3', '/usr/lib/linuxbr-boot/software_components.py', '--', str(Path(value).expanduser()))
+
+
+def offline_update():
+    path = input('Pasta do lote assinado na mídia (Enter para voltar) ').strip()
+    if not path:
+        return
+    directory = str(Path(path).expanduser().absolute())
+    command = ['/usr/bin/python3', '/usr/lib/linuxbr-system/offline_update.py']
+    try:
+        result = subprocess.check_output([*command, 'preview', directory], text=True, timeout=900)
+        plan = json.loads(result)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print('A conferência do lote não foi concluída.')
+        return
+    print(f"Revisão {plan['revision']} · {plan['edition']} · {plan['architecture']}")
+    for name, arch, version in plan['packages']:
+        print(f'  {name} · {version} · {arch}')
+    if not plan['packages']:
+        print('Os pacotes da revisão já estão presentes.')
+    elif confirm('Aplicar este lote offline?'):
+        run(*command, 'apply', directory, '--confirm', plan['confirmation'], admin=True)
+
+
+def enroll_device():
+    organization = input('Organização fornecida pela TI (Enter para voltar) ').strip()
+    if not organization:
+        return
+    address = input('Endereço HTTPS do serviço de cadastro ').strip()
+    if not address:
+        return
+    options = ['--local-ca'] if confirm('Usar a autoridade certificadora instalada pela TI?') else []
+    run('/usr/lib/linuxbr-system/organization_enrollment.py', organization, address, *options, admin=True)
+
+
+def start_vm_sequence():
+    if confirm('Executar a sequência de partida salva neste usuário?'):
+        run('/usr/bin/python3', '/usr/lib/linuxbr-server/virtualization_operations.py')
+
+
+def vm_high_availability():
+    helper = ('/usr/bin/python3', '/usr/lib/linuxbr-boot/vm_cluster.py')
+    prefix = ('sudo', '--') if os.geteuid() else ()
+
+    def inspect(*arguments):
+        result = subprocess.run((*prefix, *helper, *arguments), capture_output=True, text=True, timeout=220)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'O cluster não confirmou a operação.')
+        return json.loads(result.stdout)
+
+    if os.geteuid() and run('sudo', '-v'):
+        return
+    try:
+        state = inspect('list')
+        print('Cluster com quórum · controlador', state['dc'])
+        print('Nós disponíveis ·', ', '.join(state['nodes']) or 'Nenhum')
+        print('Recursos de VM ·', ', '.join(state['resources']) or 'Nenhum cadastrado')
+        print('1. Cadastrar VM com a partida desabilitada')
+        print('2. Conferir, habilitar ou transferir uma VM')
+        action = input('Escolha uma opção (Enter para voltar) ').strip()
+        if action not in ('1', '2'):
+            return
+        resource = input('Identificador do recurso (Enter para voltar) ').strip()
+        if not resource:
+            return
+        if action == '1':
+            print('Prepare a mesma definição XML em /etc/pacemaker/linuxbr-vms em todos os destinos.')
+            print('Mantenha discos acessíveis nos mesmos locais e a inicialização independente desativada.')
+            nodes = input('Nós de destino separados por vírgulas (Enter para voltar) ').strip()
+            if not nodes:
+                return
+            reviewed = inspect('preview-register', resource, '--nodes', nodes)
+            print('Arquivo conferido ·', reviewed['path'])
+            print('UUID ·', reviewed['vm'])
+            print('Nós permitidos ·', ', '.join(reviewed['nodes']))
+            if confirm('Cadastrar a VM sem iniciar agora?'):
+                result = inspect('register', resource, '--nodes', nodes, '--confirm', reviewed['token'])
+                print('Recurso cadastrado ·', result['resource'], '· partida desabilitada')
+            return
+        reviewed = inspect('review', resource)
+        print('Execução ·', ', '.join(reviewed['active']) or 'Parada')
+        print('Destinos para esta VM ·', ', '.join(reviewed['nodes']) or 'Nenhum disponível')
+        if reviewed['disabled'] and reviewed['registered_here']:
+            if confirm('A preparação está concluída em todos os destinos e a partida pode ser habilitada?'):
+                result = inspect('enable', resource, '--confirm', reviewed['token'])
+                print('Partida confirmada em', result['active'][0])
+        elif len(reviewed['active']) == 1:
+            target = input('Transferir para qual nó (Enter para voltar)? ').strip()
+            if target and confirm('Parar a instância atual e conferir a parada antes de reiniciar no destino?'):
+                result = run(*helper, 'transfer', resource, '--target', target, '--confirm', reviewed['token'], admin=True)
+                if result == 0:
+                    print('Transferência confirmada. Consulte os eventos do Pacemaker para ver a decisão registrada.')
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(str(error))
+
+
+def apt_key_transition():
+    artifact = input('Arquivo de transição OpenPGP (Enter para voltar) ').strip()
+    if not artifact:
+        return
+    path = str(Path(artifact).expanduser().absolute())
+    helper = '/usr/lib/linuxbr-system/apt_key_rotation.py'
+    try:
+        report = json.loads(subprocess.check_output(['/usr/bin/python3', helper, 'preview', path],
+                                                   text=True, timeout=60))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    print('Adicionar a chave nova' if report['action'] == 'prepare' else 'Retirar a chave anterior')
+    print('Chave anterior ·', report['old'], '·', report['old_expires'] or 'sem data')
+    print('Chave nova ·', report['new'], '·', report['new_expires'] or 'sem data')
+    if confirm('Aplicar a transição conferida?'):
+        run(helper, 'apply', path, '--confirm', report['confirm'], admin=True)
+
+
+def organization_quarantine():
+    helper = '/usr/lib/linuxbr-system/organization_quarantine.py'
+    if run('/usr/bin/pkexec', helper, 'status'):
+        return
+    choice = input('Digite preparar, liberar ou desativar. Pressione Enter para voltar. ').strip()
+    if choice == 'preparar':
+        if run('/usr/bin/pkexec', helper, 'list-addresses'):
+            return
+        ip = input('IP a reservar para o serviço de gestão (Enter para voltar). ').strip()
+        if ip and confirm('Permitir que a organização solicite isolamento de rede neste equipamento?'):
+            run('/usr/bin/pkexec', helper, 'arm', ip)
+    elif choice in ('liberar', 'desativar') and confirm('Liberar o isolamento solicitado pela organização?'):
+        run('/usr/bin/pkexec', helper, {'liberar': 'local-release', 'desativar': 'disarm'}[choice])
+
+
+def organization_certificate():
+    client = '/usr/lib/linuxbr-system/organization_identity.py'
+    if run('/usr/bin/pkexec', client, 'status') == 0 and confirm('Ativar ou conferir a renovação da identidade do equipamento?'):
+        run('/usr/bin/pkexec', client, 'renew')
+
+
+def temporary_operations():
+    import pwd
+
+    client = ['/usr/bin/pkexec', '/usr/lib/linuxbr-system/temporary_operation.py']
+    account = pwd.getpwuid(os.getuid())
+    print(f'Conta {account.pw_name} · UID {account.pw_uid}')
+    try:
+        result = subprocess.run([*client, 'list'], capture_output=True, text=True, check=False, timeout=20)
+        if result.returncode:
+            print(result.stderr.strip() or 'Não foi possível consultar as autorizações da organização.')
+            return
+        report = json.loads(result.stdout)
+        print(f"Equipamento {report['device']}")
+        grants = report['grants']
+        if not grants:
+            print('Nenhuma autorização em vigor para esta conta.')
+            return
+        for index, grant in enumerate(grants, 1):
+            print(f"{index}. {grant['label']} · {grant['operator']} · Até {grant['expires']}")
+            print(f"   {grant['reason']}")
+        choice = input('Informe o número da autorização ou pressione Enter para voltar. ').strip()
+        if choice.isascii() and choice.isdecimal() and 1 <= int(choice) <= len(grants):
+            selected = grants[int(choice) - 1]
+            if confirm(f"Executar {selected['label']}?"):
+                run(*client, 'run', selected['id'])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f'Não foi possível consultar a autorização. {error}')
 
 
 def menu_options(profile):
@@ -680,12 +888,30 @@ def menu_options(profile):
          'Confira zona, porta e protocolo. Teste a regra a partir de outra conexão autorizada e confirme dentro do prazo para torná-la permanente.'),
         ('Consultar atualizações', updates,
          'Atualiza os índices APT e lista os pacotes atualizáveis. Requer acesso aos repositórios configurados.'),
+        ('Condições de atualização', update_conditions,
+         'Mostra se energia, rede ou espaço adiam atualizações. Permite salvar os limites com autorização administrativa.'),
+        ('Atualizar com lote assinado em mídia', offline_update,
+         'Confere assinatura, edição, arquitetura e dependências, mostra a prévia e pede autorização para aplicar o lote.'),
+        ('Transição de chave pública APT', apt_key_transition,
+         'Confere a assinatura, as impressões digitais e a etapa de instalação ou retirada da chave.'),
+        ('Exportar componentes instalados', export_components,
+         'Salva a lista de pacotes e bibliotecas do sistema com versões, arquiteturas e pacotes de origem em CycloneDX JSON.'),
+        ('Cadastrar na organização por código', enroll_device,
+         'Use a chave pública instalada e informe o endereço, a organização e o código fornecidos pela TI.'),
+        ('Identidade do equipamento na organização', organization_certificate,
+         'Consulta a impressão digital e o vencimento. Ative o certificado com a autorização de um administrador.'),
+        ('Isolamento de rede da organização', organization_quarantine,
+         'Reserva o IP do serviço HTTPS de gestão e permite que um administrador encerre localmente um pedido de isolamento.'),
+        ('Autorizações temporárias da organização', temporary_operations,
+         'Consulta autorizações assinadas desta conta. Forneça seu nome, UID e identificação do equipamento para a TI.'),
         ('Eventos da inicialização', lambda: run('journalctl', '-b', '-n', '80'),
          'Abre os eventos recentes da inicialização atual. Use as setas para navegar e pressione q se o visualizador estiver aberto.'),
         ('Acesso remoto por SSH', remote_access,
          'Consulte ou habilite o serviço SSH. Valide a conexão usando a conta autorizada antes de encerrar o acesso local.'),
         ('Máquinas virtuais', virtual_machines,
          'Liste as VMs antes de escolher a ação. Informe o nome ou UUID correto e revise as mudanças de CPU, memória, discos ou checkpoints antes de aplicar.'),
+        ('Executar sequência de partida de VMs', start_vm_sequence,
+         'Usa a ordem, os sinais de prontidão e os prazos salvos no Gerenciador de Máquinas Virtuais deste usuário.'),
         ('Delegar ações de energia de uma VM', delegate_vm,
          'Informe a conta SSH dedicada e a VM autorizada. Use a mesma opção para revisar ou revogar a concessão.'),
         ('Funções do servidor', server_features,
@@ -704,6 +930,8 @@ def menu_options(profile):
     if profile == 'virtualization':
         index = next(index for index, (_, action, _) in enumerate(options) if action is virtual_machines)
         options.insert(0, options.pop(index))
+        options.insert(1, ('Alta disponibilidade de VMs', vm_high_availability,
+                           'Cadastre uma VM no cluster preparado, consulte quórum e confira a parada antes de transferir.'))
     if os.environ.get('DISPLAY') and Path('/run/live/medium').exists():
         label = 'Instalar Linux BR VM Server' if profile == 'virtualization' else 'Instalar Linux BR'
         options.insert(0, (label, lambda: run('calamares-install-linuxbr'),

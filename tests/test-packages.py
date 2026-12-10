@@ -17,9 +17,11 @@ server_media = os.environ.get('LINUXBR_BUILD_EDITION') == 'vm-server'
 for stage in expected:
     if 'exec' in stage and 'packages' in stage['exec']:stage['exec'].insert(stage['exec'].index('packages')+1,'linuxbr_edition')
 if not server_media:
-    expected[0]['show'] = ['welcome', 'linuxbr_installation', 'partition', 'summary']
+    expected[0]['show'] = ['welcome', 'linuxbr_installation', 'partition', 'linuxbr_recovery_key', 'summary']
     deferred = {'locale', 'keyboard', 'localecfg', 'users', 'networkcfg'}
     expected[1]['exec'] = [key for key in expected[1]['exec'] if key not in deferred]
+    expected[1]['exec'].insert(expected[1]['exec'].index('partition'), 'linuxbr_installation')
+    expected[1]['exec'].insert(expected[1]['exec'].index('partition') + 1, 'linuxbr_recovery_key')
     expected[1]['exec'].insert(expected[1]['exec'].index('umount'), 'linuxbr_initial_setup')
     assert b['disable-cancel-during-exec'] is True and b['prompt-install'] is True
     assert b['hide-back-and-next-during-exec'] is True
@@ -27,6 +29,15 @@ if not server_media:
     assert (modules/'linuxbr_installation/libcalamares_viewmodule_linuxbr_installation.so').is_file()
     assert (modules/'linuxbr_initial_setup/main.py').is_file()
     assert (modified/'usr/lib/linuxbr-installer/preflight.py').is_file()
+    assert (modules/'linuxbr_recovery_key/libcalamares_viewmodule_linuxbr_recovery_key.so').is_file()
+    assert (modified/'usr/lib/linuxbr-installer/recovery_key.py').is_file()
+    separated = modified/'usr/share/linuxbr-installer/linuxbr-separate-home'
+    layout = yaml.safe_load((separated/'modules/partition.conf').read_text())
+    assert [(item['mountPoint'], item['minSize']) for item in layout['partitionLayout']] == [('/', '24G'), ('/home', '12G')]
+    assert layout['requiredStorage'] == 40
+    assert (separated/'settings.conf').resolve() == (modified/'etc/calamares/settings.conf').resolve()
+    assert (separated/'branding/linuxbr/branding.desc').is_file()
+    assert os.readlink(separated/'qml') == '../../calamares/qml'
 assert expected == b['sequence'], 'Unexpected installation sequence change'
 assert '/etc/calamares/modules' in b['modules-search']
 assert not (modified/'etc/calamares/modules/packagechooser.conf').exists()

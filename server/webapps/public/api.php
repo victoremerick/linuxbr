@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 use LinuxBR\Catalog;
+use LinuxBR\Corrections;
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store');
@@ -24,6 +25,7 @@ function rate(PDO $db, string $key, int $maximum, int $seconds): void {
 }
 try {
     require __DIR__.'/../src/bootstrap.php';
+    require __DIR__.'/../src/Corrections.php';
     $secure=($_SERVER['HTTPS'] ?? '')==='on';
     if (!$secure && (($config['require_https'] ?? true) || !in_array($_SERVER['REMOTE_ADDR'] ?? '',['127.0.0.1','::1'],true))) throw new RuntimeException('HTTPS obrigatório.',403);
     $action=$_GET['action'] ?? 'catalog';$method=$_SERVER['REQUEST_METHOD'];
@@ -71,6 +73,10 @@ try {
             $document=Catalog::document($input);
             $s=$db->prepare('INSERT INTO submissions(document) VALUES(?)');$s->execute([Catalog::encode($document)]);reply(['message'=>'Sugestão enviada para revisão.'],201);
         }
+        if ($action==='correct') {
+            rate($db,'correct:'.($_SERVER['REMOTE_ADDR'] ?? ''),5,3600);
+            reply((new Corrections($catalog))->submit($input),201);
+        }
     }
     if (!isset($_SESSION['user'])) throw new RuntimeException('Entre para administrar o catálogo.',401);
     if ($method==='GET') {
@@ -78,6 +84,10 @@ try {
         if ($action==='audit') reply(['events'=>$db->query('SELECT * FROM audit_log ORDER BY id DESC LIMIT 200')->fetchAll()]);
         if ($action==='checks') reply(['checks'=>$db->query('SELECT * FROM checks ORDER BY checked_at DESC LIMIT 1000')->fetchAll()]);
         if ($action==='submissions') reply(['submissions'=>$db->query('SELECT * FROM submissions ORDER BY id DESC LIMIT 200')->fetchAll()]);
+        if ($action==='preview') {
+            if ($_SESSION['role']!=='admin') throw new RuntimeException('Permissão insuficiente.',403);
+            reply($catalog->preview());
+        }
     }
     if ($method==='POST') {
         if ($action==='logout') {$_SESSION=[];session_regenerate_id(true);reply(['ok'=>true]);}
@@ -95,12 +105,27 @@ try {
         }
         if ($action==='publish') {
             if ($_SESSION['role']!=='admin') throw new RuntimeException('Permissão insuficiente.',403);
-            reply($catalog->publish($_SESSION['user']));
+            $token = $input['token'] ?? '';
+            if (!is_string($token) || !preg_match('/\A[a-f0-9]{64}\z/', $token)) throw new InvalidArgumentException('Revise o lote antes de publicar.');
+            reply($catalog->publish($_SESSION['user'], $token));
+        }
+        if ($action==='restore-publication') {
+            if ($_SESSION['role']!=='admin') throw new RuntimeException('Permissão insuficiente.',403);
+            $active = $input['active'] ?? null;
+            $target = $input['revision'] ?? null;
+            if (!is_int($active) || !is_int($target) || $target < 1 || $target >= $active) throw new InvalidArgumentException('Revisão inválida.');
+            reply($catalog->restore($_SESSION['user'], $active, $target));
+        }
+        if ($action==='review-correction') {
+            if ($_SESSION['role']!=='admin') throw new RuntimeException('Permissão insuficiente.',403);
+            if (!is_int($input['id'] ?? null) || !is_string($input['state'] ?? null)) throw new InvalidArgumentException('Decisão inválida.');
+            reply((new Corrections($catalog))->review($input['id'], $input['state'], $input['reason'] ?? null, $_SESSION['user']));
         }
         if ($action==='review-submission') {
             if ($_SESSION['role']!=='admin') throw new RuntimeException('Permissão insuficiente.',403);
             if (!in_array($input['state'] ?? '',['accepted','rejected'],true)) throw new InvalidArgumentException('Decisão inválida.');
-            $s=$db->prepare('UPDATE submissions SET state=? WHERE id=? AND state=?');$s->execute([$input['state'],(int)($input['id'] ?? 0),'pending']);
+            $s=$db->prepare("UPDATE submissions SET state=? WHERE id=? AND state=? AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(document,'$.type')),'')<>'correction'");$s->execute([$input['state'],(int)($input['id'] ?? 0),'pending']);
+            if (!$s->rowCount()) throw new RuntimeException('Sugestão indisponível.',409);
             $catalog->audit($_SESSION['user'],'submission-'.$input['state'],(string)($input['id'] ?? 0));reply(['updated'=>$s->rowCount()]);
         }
     }

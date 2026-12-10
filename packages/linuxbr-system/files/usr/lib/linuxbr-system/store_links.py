@@ -16,6 +16,11 @@ def parse_link(value):
 
 
 def find_entry(entries, source, identifier):
+    if source == 'linuxbr-discovery':
+        from store_discovery import linked_entry
+        if re.fullmatch(r'[a-f0-9]{64}', identifier):
+            return linked_entry(identifier)
+        return None
     matches = [entry for entry in entries if
                (source == 'builtin' and entry.get('id') == identifier and not entry.get('signed_source'))
                or (source != 'builtin' and entry.get('signed_source_id') == source

@@ -36,3 +36,9 @@ pre { overflow: auto; padding: 1rem; border: 1px solid var(--line); white-space:
 }
 #window-editor button { min-height: 2.75rem; }
 #window-feedback:empty { display: none; }
+dialog { max-width: min(52rem, calc(100vw - 3rem)); }
+dialog .scroll { max-height: 55vh; overflow: auto; margin-block: .5rem; }
+details { margin-block: .75rem; }
+.dialog-feedback:empty { display: none; }
+.control-block { display: grid; gap: .35rem; margin-block: .65rem; }
+textarea { max-width: 100%; font: inherit; }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sinais visuais e táteis
+Comment=Escolha sinais para chamadas e alarmes e teste um controle compatível
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_alerts.py
+Icon=preferences-system-notifications
+Categories=Settings;Accessibility;
+Keywords=acessibilidade;sinal;vibração;alarme;chamada;notificação;
+Terminal=false
+StartupNotify=true

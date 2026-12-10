@@ -60,11 +60,11 @@ class Desktop08(unittest.TestCase):
         identifier=self.profile();directory=web.record_path(identifier)/'profile';directory.mkdir()
         preferences=directory/'Preferences';preferences.write_bytes(b'original preferences')
         with patch.object(web.subprocess,'Popen') as process:
-            for section in ('downloads','site','notifications','camera','microphone'):
+            for section in ('downloads','download-history','site','notifications','camera','microphone'):
                 web.open_profile_settings(identifier,section)
             for section in ('','__proto__','constructor','downloads&origin=https://other.org','chrome://flags'):
                 with self.assertRaises(ValueError):web.open_profile_settings(identifier,section)
-        self.assertEqual(process.call_count,5)
+        self.assertEqual(process.call_count,6)
         for call in process.call_args_list:
             args=call.args[0]
             self.assertIn('--user-data-dir='+str(directory),args)
@@ -72,6 +72,77 @@ class Desktop08(unittest.TestCase):
             self.assertIn('&origin=https%3A%2F%2Fexample.org',args[-1])
             self.assertFalse(any(arg.startswith(('--remote-debugging','--allow-chrome-scheme','chrome://')) for arg in args))
         self.assertEqual(preferences.read_bytes(),b'original preferences')
+
+    def test_incoming_link_routes_only_allowed_prefix_and_keeps_profile_choice(self):
+        from webapps_links import matching_profiles, set_scope
+
+        first = self.profile()
+        second = self.profile('Trabalho')
+        set_scope(first, 'https://example.org/app')
+        url = 'https://example.org/app/documento?modo=edicao#pagina'
+        self.assertCountEqual([row['id'] for row in matching_profiles(url)], [first, second])
+        for rejected in ('https://example.org/app-outro', 'https://example.org/app/%2e%2e/outro',
+                         'https://app.example.org/app', 'http://example.org/app'):
+            self.assertEqual(matching_profiles(rejected), [])
+        with patch.object(webapps.ProfilePicker, 'exec', return_value=0), \
+                patch.object(webapps, 'ProfilePicker', wraps=webapps.ProfilePicker) as picker:
+            webapps.route_link(url)
+            self.assertEqual(picker.call_args.kwargs['address'], url)
+        web.remove(second)
+        with patch.object(web, 'launch') as opening:
+            webapps.route_link(url)
+            opening.assert_called_once_with(first, url)
+        set_scope(first, '')
+        self.assertEqual(matching_profiles(url), [])
+
+    def test_guest_process_uses_a_private_unshared_and_disposable_profile(self):
+        from webapps_guest import run
+
+        identifier = self.profile()
+        saved = web.record_path(identifier) / 'profile'
+        saved.mkdir()
+        (saved / 'Cookies').write_bytes(b'perfil persistente')
+        temporary = self.directory / 'runtime'
+        temporary.mkdir(mode=0o700)
+        observed = []
+        def chromium(argv, **options):
+            folder = Path(next(arg.partition('=')[2] for arg in argv if arg.startswith('--user-data-dir=')))
+            self.assertNotEqual(folder, saved)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            self.assertIn('--disable-background-mode', argv)
+            (folder / 'Cookies').write_bytes(b'dados de convidado')
+            observed.append(folder)
+            return subprocess.CompletedProcess(argv, 0)
+        with patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(temporary)}), \
+                patch('webapps_guest.subprocess.run', side_effect=chromium):
+            self.assertEqual(run(identifier), 0)
+            self.assertEqual(run(identifier), 0)
+        self.assertNotEqual(*observed)
+        self.assertTrue(all(not path.exists() for path in observed))
+        self.assertEqual((saved / 'Cookies').read_bytes(), b'perfil persistente')
+
+    def test_manifest_actions_accept_same_origin_only_and_emit_scoped_desktop_entry(self):
+        from webapps_actions import approve, discover, resolve
+
+        identifier = self.profile()
+        html = b'<link rel="manifest" href="/app/manifest.webmanifest">'
+        manifest = json.dumps({'shortcuts': [
+            {'name': 'Novo documento', 'url': './novo?tipo=texto'},
+            {'name': 'Destino externo', 'url': 'https://other.example.org/novo'},
+            {'name': 'Caminho não autorizado', 'url': '/app/%2e%2e/novo'},
+        ]}).encode()
+        with patch('webapp_icons.fetch', side_effect=[(html, 'https://example.org/app'),
+                    (manifest, 'https://example.org/app/manifest.webmanifest')]) as fetch:
+            actions = discover(identifier)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(fetch.call_args.kwargs['origin'], 'example.org')
+        approve(identifier, actions)
+        action = actions[0]
+        launcher = web.apps_dir() / f"linuxbr-webapp-site-{web.app_id('https://example.org/app')}.desktop"
+        self.assertIn('Name=Novo documento', launcher.read_text())
+        self.assertIn(f"--menu-action {identifier}:{action['id']}", launcher.read_text())
+        self.assertEqual(resolve(identifier + ':' + action['id'])[1], 'https://example.org/app/novo?tipo=texto')
 
     def test_session_start_only_selected_profiles_rename_and_removal(self):
         first=self.profile();second=self.profile('Trabalho')

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import sys
 import uuid
 
 
@@ -51,14 +52,42 @@ def beneath(root_fd, parts, create=False):
         raise
 
 
-def prepare(sources, destination, cancel=None, notify=None, *, policy=None):
+def windows_attributes(path):
+    for attribute, order in (('system.ntfs_attrib_be', 'big'), ('system.ntfs_attrib', sys.byteorder)):
+        try:
+            raw = os.getxattr(path, attribute, follow_symlinks=False) if isinstance(path, str) else os.getxattr(path, attribute)
+        except OSError:
+            continue
+        if len(raw) == 4:
+            return int.from_bytes(raw, order)
+    return None
+
+
+def cloud_placeholder(parent, name):
+    path = f'/proc/self/fd/{parent}/{name}'
+    attrs = windows_attributes(path)
+    offline = bool(attrs is not None and attrs & (0x00001000 | 0x00400000))
+    if attrs is not None and not attrs & 0x00000400:
+        return 'offline' if offline else ''
+    try:
+        tag = int.from_bytes(os.getxattr(path, 'system.ntfs_reparse_data', follow_symlinks=False)[:4], 'little')
+    except OSError:
+        tag = 0
+    cloud = tag == 0x80000021 or (tag & 0xFFFF0FFF) == 0x9000001A
+    if cloud and (offline or attrs is None or attrs & 0x00040000):
+        return 'cloud' if attrs is not None else 'unknown'
+    return 'offline' if offline else ''
+
+
+def prepare(sources, destination, cancel=None, notify=None, *, policy=None, destination_names=None):
     destination = Path(destination).expanduser().resolve(strict=True)
     if not destination.is_dir():
         raise ValueError('Escolha uma pasta de destino existente.')
     result = {'destination': str(destination), 'sources': [], 'files': [], 'directories': [],
               'bytes': 0, 'hashed_bytes': 0, 'skipped': [], 'errors': [], 'conflicts': 0,
-              'resume_bytes': 0}
+              'resume_bytes': 0, 'cloud_only': []}
     labels = set()
+    ntfs_volumes = {}
     for raw in sources:
         check_cancel(cancel)
         path = Path(raw).expanduser()
@@ -70,13 +99,15 @@ def prepare(sources, destination, cancel=None, notify=None, *, policy=None):
         if any(source == Path(item['path']) or source in Path(item['path']).parents
                or Path(item['path']) in source.parents for item in result['sources']):
             raise ValueError('As origens não podem repetir ou conter outra pasta já selecionada.')
-        label = source.name or 'Arquivos importados'
+        label = (destination_names or {}).get(str(source), source.name or 'Arquivos importados')
+        if not isinstance(label, str) or label in ('', '.', '..') or '/' in label or '\0' in label:
+            raise ValueError('O nome da pasta de destino é inválido.')
         stem, number = label, 2
         while label.casefold() in labels:
             label = f'{stem} ({number})'; number += 1
         labels.add(label.casefold())
         index = len(result['sources'])
-        source_record = {'path': str(source), 'label': label, 'files': 0, 'bytes': 0, 'conflicts': 0}
+        source_record = {'path': str(source), 'label': label, 'files': 0, 'bytes': 0, 'conflicts': 0, 'cloud_only': 0}
         result['sources'].append(source_record)
         root_fd = directory_fd(source)
         try:
@@ -87,11 +118,22 @@ def prepare(sources, destination, cancel=None, notify=None, *, policy=None):
                 check_cancel(cancel)
                 relative = Path(base)
                 parts = list(relative.parts) if str(relative) != '.' else []
+                device = os.fstat(fd).st_dev
+                if device not in ntfs_volumes:
+                    ntfs_volumes[device] = windows_attributes(fd) is not None
+                ntfs = ntfs_volumes[device]
+                def cloud_pending(name):
+                    status = cloud_placeholder(fd, name) if ntfs else ''
+                    if status:
+                        result['cloud_only'].append({'source': index, 'path': str(relative / name), 'status': status})
+                        source_record['cloud_only'] += 1
+                    return bool(status)
                 result['directories'].append({'source': index, 'parts': parts})
                 for name in directories[:]:
                     try:
-                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                        if not stat.S_ISDIR(info.st_mode):
+                        if cloud_pending(name):
+                            directories.remove(name)
+                        elif not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                             directories.remove(name)
                             result['skipped'].append(str(relative / name))
                     except OSError as problem:
@@ -99,12 +141,14 @@ def prepare(sources, destination, cancel=None, notify=None, *, policy=None):
                 for name in files:
                     check_cancel(cancel)
                     try:
+                        if cloud_pending(name):
+                            continue
                         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                         if not stat.S_ISREG(info.st_mode):
                             result['skipped'].append(str(relative / name)); continue
                         item = {'source': index, 'parts': parts + [name], 'size': info.st_size,
                                 'mtime_ns': info.st_mtime_ns, 'ctime_ns': info.st_ctime_ns,
-                                'inode': info.st_ino, 'device': info.st_dev}
+                                'inode': info.st_ino, 'device': info.st_dev, 'ntfs': ntfs}
                         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
                         try:
                             if fingerprint(os.fstat(descriptor)) != fingerprint(info):
@@ -374,6 +418,8 @@ def transfer(plan, policy='keep', cancel=None, notify=None):
             source_parent = target_parent = None
             try:
                 source_parent = beneath(roots[item['source']], item['parts'][:-1])
+                if item.get('ntfs') and cloud_placeholder(source_parent, item['parts'][-1]):
+                    raise ValueError('O arquivo passou a ficar somente on-line após a conferência.')
                 target_parent = beneath(destination_fd, [label] + item['parts'][:-1], create=True)
                 if policy == 'keep':
                     existing = verified_copy(target_parent, item['parts'][-1], item, cancel)
@@ -409,7 +455,7 @@ def transfer(plan, policy='keep', cancel=None, notify=None):
             finally:
                 if source_parent is not None: os.close(source_parent)
                 if target_parent is not None: os.close(target_parent)
-        report['status'] = 'partial' if report['errors'] or plan.get('errors') else 'completed'
+        report['status'] = 'partial' if report['errors'] or plan.get('errors') or plan.get('cloud_only') else 'completed'
     except Cancelled:
         report['status'] = 'cancelled'
     except (OSError, ValueError) as error:
@@ -419,6 +465,8 @@ def transfer(plan, policy='keep', cancel=None, notify=None):
         os.close(destination_fd)
     report['scan_errors'] = plan.get('errors', [])
     report['links_and_special_files_skipped'] = plan.get('skipped', [])
+    report['online_files_pending'] = [dict(item, source=plan['sources'][item['source']]['label'])
+                                      for item in plan.get('cloud_only', [])]
     report['finished_at'] = datetime.now(timezone.utc).isoformat()
     return report
 

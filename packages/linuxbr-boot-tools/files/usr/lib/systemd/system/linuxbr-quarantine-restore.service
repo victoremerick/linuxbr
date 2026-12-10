@@ -1,0 +1,24 @@
+[Unit]
+Description=Restaurar isolamento vigente antes da configuração da rede
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/linuxbr-quarantine/endpoint.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/linuxbr-system/organization_quarantine.py boot
+TimeoutStartSec=25
+StateDirectory=linuxbr-quarantine
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

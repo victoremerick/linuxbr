@@ -1,6 +1,6 @@
 """Display settings embedded in the Linux BR System Center."""
 import subprocess
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QProcess, QTimer
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QFormLayout,QHBoxLayout,QLabel,QComboBox,
     QCheckBox,QSpinBox,QDoubleSpinBox,QPushButton,QMessageBox,QGroupBox,QInputDialog)
 from display_backend import outputs,settings,apply,apply_profile,load_profiles,save_profiles,snapshot
@@ -44,6 +44,9 @@ class Displays(QWidget):
             action.clicked.connect(callback)
             profile_actions.addWidget(action)
         profiles_layout.addLayout(profile_actions)
+        color_profiles = QPushButton('Perfis de cor ICC…')
+        color_profiles.clicked.connect(self.open_color_profiles)
+        profiles_layout.addWidget(color_profiles)
         body.addWidget(profiles)
         night=QGroupBox('Luz noturna');night_form=QFormLayout(night)
         self.night_enabled=QCheckBox('Reduzir luz azul à noite');night_form.addRow('',self.night_enabled)
@@ -61,6 +64,12 @@ class Displays(QWidget):
             self.night_enabled.setChecked(read('Active').lower()=='true')
             self.night_temp.setValue(int(read('NightTemperature') or 4500))
         except (OSError,ValueError,subprocess.SubprocessError):self.night_temp.setValue(4500)
+
+    def open_color_profiles(self):
+        screen = self.selected()
+        args = ['--monitor', screen['name']] if screen and screen.get('name') else []
+        if not QProcess.startDetached('/usr/bin/linuxbr-color-profiles', args)[0]:
+            self.status.setText('Não foi possível abrir os perfis de cor ICC.')
 
     def save_night(self):
         try:

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Áudio Bluetooth
+Comment=Alterne entre mídia e chamadas e ouça um som de teste
+Exec=/usr/bin/linuxbr-bluetooth-audio
+Icon=audio-headphones
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=Bluetooth;áudio;fone;codec;A2DP;HFP;

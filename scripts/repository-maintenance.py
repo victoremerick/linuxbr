@@ -113,9 +113,42 @@ def _publication_file(base, relative):
 def _signature_fingerprints(status):
     if re.search(rb'\[GNUPG:\] (?:BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|KEYREVOKED|KEYEXPIRED|SIGEXPIRED|NO_PUBKEY)\b',status):
         raise ValueError('A assinatura ou a chave de assinatura é inválida, expirada, revogada ou indisponível.')
-    fingerprints=set(re.findall(rb'\[GNUPG:\] VALIDSIG ([A-F0-9]+)',status))
+    fingerprints=set()
+    for line in status.splitlines():
+        fields=line.split()
+        if len(fields)>=3 and fields[:2]==[b'[GNUPG:]',b'VALIDSIG']:
+            selected=fields[11] if len(fields)>11 else fields[2]
+            if re.fullmatch(rb'[A-F0-9]{40,64}',selected):fingerprints.add(selected)
     if not fingerprints:raise ValueError('A ferramenta não confirmou uma assinatura válida.')
     return fingerprints
+
+
+def public_keyring_identities(keyring):
+    if not 1 <= keyring.stat().st_size <= 524288 or keyring.read_bytes().startswith(b'-----BEGIN PGP'):
+        raise ValueError('Informe um chaveiro OpenPGP público no formato binário.')
+    with tempfile.TemporaryDirectory(prefix='linuxbr-keyring-check-') as temporary:
+        output = run('gpg', '--homedir', temporary, '--batch', '--no-options', '--with-colons', '--fingerprint',
+                     '--show-keys', keyring).decode('utf-8')
+    result = set()
+    primary = False
+    for line in output.splitlines():
+        fields = line.split(':')
+        if fields[0] in ('sec', 'ssb'):
+            raise ValueError('Retire as chaves privadas do arquivo que será publicado.')
+        if fields[0] == 'pub':
+            primary = True
+        elif fields[0] == 'fpr' and primary:
+            result.add(fields[9].upper())
+            primary = False
+    return result
+
+
+def sync_path(path):
+    descriptor = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if path.is_dir() else 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def check_publication(publication, keyring=None, now=None):
@@ -196,16 +229,24 @@ def health(publication, tls_dir, keyring=None, host=None, warn_days=3, now=None)
     return {'status':status,'checked_at':now.isoformat(),'checks':checks}
 
 
-def renew_metadata(publication, keyring, fingerprint, warn_days=3, force=False, now=None):
+def renew_metadata(publication, keyring, fingerprint, warn_days=3, force=False, now=None, previous_fingerprint=None):
     """Renew dates and signatures while preserving the reviewed package indexes."""
     publication=Path(publication).absolute();keyring=Path(keyring).absolute()
     if not re.fullmatch(r'[A-Fa-f0-9]{40,64}',fingerprint):raise ValueError('Informe a impressão digital completa da chave confiável.')
+    if previous_fingerprint is not None and not re.fullmatch(r'[A-Fa-f0-9]{40,64}',previous_fingerprint):raise ValueError('Informe a impressão digital completa da chave anterior.')
     if not 0<=warn_days<=13:raise ValueError('O limite de renovação deve ser de 0 a 13 dias.')
     fingerprint=fingerprint.upper();now=now or datetime.now(UTC)
+    previous=(previous_fingerprint or fingerprint).upper()
+    rotating=previous!=fingerprint
     with renewal_lock(publication.parent):
         checked=check_publication(publication,keyring,now)
-        if checked['fingerprints']!=[fingerprint]:raise ValueError('A publicação não corresponde à identidade de assinatura esperada.')
-        if not force and checked['expires_at']-now>timedelta(days=warn_days):
+        if checked['fingerprints']!=[previous]:raise ValueError('A publicação não corresponde à identidade de assinatura esperada.')
+        public=publication/'linuxbr-archive-keyring.gpg'
+        if rotating:
+            regular(public)
+            if public_keyring_identities(keyring)!={previous,fingerprint}:
+                raise ValueError('Use um chaveiro público contendo exatamente a chave anterior e a nova.')
+        if not (force or rotating) and checked['expires_at']-now>timedelta(days=warn_days):
             return {'status':'unchanged','valid_until':checked['valid_until'],'fingerprint':fingerprint}
         current=publication/'dists/trixie';original=(current/'Release').read_bytes()
         replacement=re.sub(r'^Date: .+$','Date: '+format_datetime(now,usegmt=True),original.decode('utf-8'),flags=re.M)
@@ -221,25 +262,47 @@ def renew_metadata(publication, keyring, fingerprint, warn_days=3, force=False, 
             if verified['fingerprints']!=[fingerprint]:raise ValueError('A nova assinatura não corresponde à identidade esperada.')
             for path in distribution.rglob('*'):
                 if path.is_file():
-                    with path.open('rb') as stream:os.fsync(stream.fileno())
+                    sync_path(path)
             if (current/'Release').read_bytes()!=original:raise ValueError('A publicação mudou durante a renovação.')
             # Exchange complete directories on the same filesystem without a publication gap.
             library=ctypes.CDLL(None,use_errno=True);exchange=getattr(library,'renameat2',None)
             if exchange is None:raise ValueError('Troca atômica de metadados indisponível neste servidor.')
             exchange.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
             exchange.restype=ctypes.c_int
-            if exchange(-100,os.fsencode(current),-100,os.fsencode(distribution),2):
-                code=ctypes.get_errno();raise OSError(code,os.strerror(code))
+            old_public=temporary/'old-public.gpg'
+            next_public=staged/'linuxbr-archive-keyring.gpg'
+            changed_keyring=rotating and (public.read_bytes()!=next_public.read_bytes())
+            exchanged=False
             try:
+                if changed_keyring:
+                    shutil.copyfile(public,old_public)
+                    os.chmod(old_public,stat.S_IMODE(public.stat().st_mode))
+                    sync_path(old_public)
+                    os.chmod(next_public,stat.S_IMODE(public.stat().st_mode))
+                    sync_path(next_public)
+                    # Both generations can verify the public metadata during the transition.
+                    os.replace(next_public,public)
+                    sync_path(publication)
+                if exchange(-100,os.fsencode(current),-100,os.fsencode(distribution),2):
+                    code=ctypes.get_errno();raise OSError(code,os.strerror(code))
+                exchanged=True
+                sync_path(current.parent)
                 final=check_publication(publication,keyring,now)
                 if final['fingerprints']!=[fingerprint]:raise ValueError('Identidade alterada após a publicação.')
+                if rotating and check_publication(publication,now=now)['fingerprints']!=[fingerprint]:
+                    raise ValueError('O chaveiro público não confirmou a nova publicação.')
             except Exception:
-                if exchange(-100,os.fsencode(current),-100,os.fsencode(distribution),2):
+                if exchanged and exchange(-100,os.fsencode(current),-100,os.fsencode(distribution),2):
                     recovery=publication.parent/('.metadata-recovery-'+uuid.uuid4().hex)
                     os.rename(temporary,recovery)
                     raise RuntimeError('Reversão incompleta. Metadados anteriores preservados em '+str(recovery))
+                if exchanged:sync_path(current.parent)
+                if changed_keyring and old_public.exists():
+                    os.replace(old_public,public)
+                    sync_path(publication)
                 raise
-        return {'status':'renewed','fingerprint':fingerprint,'valid_until':verified['valid_until'],
+        return {'status':'rotated' if rotating else 'renewed','fingerprint':fingerprint,
+                'previous_fingerprint':previous,'valid_until':verified['valid_until'],
                 'package_indexes_preserved':True,'atomic':True}
 
 
@@ -251,6 +314,45 @@ def renewal_lock(directory):
     try:
         os.write(fd,str(os.getpid()).encode('ascii'));os.close(fd);yield
     finally:lock.unlink(missing_ok=True)
+
+
+def retire_public_key(publication, keyring, current, previous):
+    publication, keyring = Path(publication).absolute(), Path(keyring).absolute()
+    if not all(re.fullmatch(r'[A-Fa-f0-9]{40,64}', value) for value in (current, previous)):
+        raise ValueError('Informe as impressões digitais completas das duas chaves.')
+    current, previous = current.upper(), previous.upper()
+    if current == previous:
+        raise ValueError('As chaves atual e anterior precisam ser distintas.')
+    with renewal_lock(publication.parent):
+        public = regular(publication / 'linuxbr-archive-keyring.gpg')
+        trusted = regular(keyring)
+        if public_keyring_identities(trusted) != {current}:
+            raise ValueError('O novo chaveiro precisa conter somente a chave que assina a publicação.')
+        present = public_keyring_identities(public)
+        if present not in ({current, previous}, {current}):
+            raise ValueError('O chaveiro público não corresponde à transição identificada.')
+        if check_publication(publication, trusted)['fingerprints'] != [current]:
+            raise ValueError('A publicação precisa estar assinada pela chave atual.')
+        if present == {current}:
+            return {'status': 'unchanged', 'fingerprint': current}
+        with tempfile.TemporaryDirectory(prefix='.public-key-retirement-', dir=publication) as directory:
+            original = Path(directory) / 'original'
+            staged = Path(directory) / 'staged'
+            mode = stat.S_IMODE(public.stat().st_mode)
+            for source, destination in ((public, original), (trusted, staged)):
+                shutil.copyfile(source, destination)
+                destination.chmod(mode)
+                sync_path(destination)
+            os.replace(staged, public)
+            try:
+                sync_path(publication)
+                if check_publication(publication)['fingerprints'] != [current]:
+                    raise ValueError('A nova publicação não foi confirmada pelo chaveiro público.')
+            except Exception:
+                os.replace(original, public)
+                sync_path(publication)
+                raise
+    return {'status': 'retired', 'fingerprint': current, 'previous_fingerprint': previous}
 
 
 def renew_certificate(tls_dir, host, days=397, now=None):
@@ -309,6 +411,10 @@ def main(argv=None):
     renew=commands.add_parser('renew-certificate');renew.add_argument('--tls-dir',type=Path,required=True);renew.add_argument('--hostname',required=True);renew.add_argument('--days',type=int,default=397)
     metadata=commands.add_parser('renew-metadata');metadata.add_argument('--publication',type=Path,required=True);metadata.add_argument('--keyring',type=Path,required=True)
     metadata.add_argument('--fingerprint',required=True);metadata.add_argument('--warn-days',type=int,default=3);metadata.add_argument('--force',action='store_true')
+    metadata.add_argument('--previous-fingerprint')
+    retire=commands.add_parser('retire-public-key')
+    retire.add_argument('--publication',type=Path,required=True);retire.add_argument('--keyring',type=Path,required=True)
+    retire.add_argument('--fingerprint',required=True);retire.add_argument('--previous-fingerprint',required=True)
     args=parser.parse_args(argv)
     try:
         if args.command=='health':
@@ -316,7 +422,11 @@ def main(argv=None):
             result=health(args.publication,args.tls_dir,args.keyring,args.hostname,args.warn_days)
             print(json.dumps(result,ensure_ascii=False,indent=2));return {'ok':0,'warning':1,'error':2}[result['status']]
         if args.command=='renew-metadata':
-            print(json.dumps(renew_metadata(args.publication,args.keyring,args.fingerprint,args.warn_days,args.force),ensure_ascii=False,indent=2));return 0
+            print(json.dumps(renew_metadata(args.publication,args.keyring,args.fingerprint,args.warn_days,args.force,
+                                            previous_fingerprint=args.previous_fingerprint),ensure_ascii=False,indent=2));return 0
+        if args.command=='retire-public-key':
+            print(json.dumps(retire_public_key(args.publication,args.keyring,args.fingerprint,args.previous_fingerprint),
+                             ensure_ascii=False,indent=2));return 0
         print(json.dumps(renew_certificate(args.tls_dir,args.hostname,args.days),ensure_ascii=False,indent=2));return 0
     except (OSError,ValueError,KeyError,UnicodeError) as exc:
         print(json.dumps({'status':'error','message':str(exc)},ensure_ascii=False,indent=2));return 2

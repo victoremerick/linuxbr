@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Modo de apresentação
+Comment=Mantenha a tela ativa e suspenda avisos no monitor compartilhado
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_presentation.py
+Icon=video-display
+Categories=Utility;
+Keywords=apresentação;monitor;compartilhar;avisos;notificações;
+Terminal=false
+StartupNotify=true

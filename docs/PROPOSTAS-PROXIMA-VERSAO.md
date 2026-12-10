@@ -1,5 +1,7 @@
 # 100 propostas para a próxima versão do Linux BR
 
+A [segunda rodada de propostas](PROPOSTAS-101-200.md) reúne os itens 101 a 200 e a meta de ampliar a Loja em 10.000 aplicativos.
+
 O escopo complementa a [instalação e configuração inicial](INSTALACAO-E-CONFIGURACAO-INICIAL.md), o [planejamento da 1.1](VERSAO-1.1.md) e as [entregas da 1.1.1](VERSAO-1.1.1.md). A primeira rodada deve priorizar os itens 1, 3, 8, 11–14, 27, 51–55 e 61–62. Cada entrega deve ter um caminho de acesso na interface, um guia com captura da versão instalada e um critério de aceite registrado.
 
 ## Instalação e migração

@@ -11,8 +11,13 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
+
+import device_identity
+import quarantine_policy
+import temporary_grants
 
 
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
@@ -21,6 +26,12 @@ TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 REQUEST_ID = re.compile(r'[a-f0-9]{32}')
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+~:-]{0,79}')
 RULE_ID = re.compile(r'[a-z][a-z0-9-]{0,60}')
+DEB_FIELDS = {'Package': re.compile(r'[a-z0-9][a-z0-9+.-]{1,199}'),
+              'Version': re.compile(r'[0-9][A-Za-z0-9.+~:-]{0,199}'),
+              'Architecture': re.compile(r'[a-z0-9][a-z0-9-]{0,29}')}
+EDITIONS = {'desktop', 'vm-server'}
+TICKET_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.#/-]{0,119}')
+KEY_ID = re.compile(r'[A-Fa-f0-9]{40}')
 WINDOW_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?'
                          r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])')
 MAX_BODY = 16384
@@ -56,6 +67,8 @@ WINDOW_SCHEMA = """CREATE TABLE IF NOT EXISTS maintenance_windows (
     ends_at TEXT NOT NULL
 )"""
 POLICY_SCHEMAS = (
+    """CREATE TABLE IF NOT EXISTS revision_packages (
+           revision TEXT PRIMARY KEY REFERENCES revisions(name), packages TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS policy_exceptions (
            device TEXT PRIMARY KEY REFERENCES devices(name), expires TEXT NOT NULL, reason TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS policy_reviews (
@@ -68,6 +81,33 @@ POLICY_SCHEMAS = (
     """CREATE TABLE IF NOT EXISTS diagnostic_consent (
            id TEXT PRIMARY KEY REFERENCES diagnostics(id) ON DELETE CASCADE,
            operator TEXT NOT NULL, access_until TEXT)""",
+    """CREATE TABLE IF NOT EXISTS device_attributes (
+           device TEXT PRIMARY KEY REFERENCES devices(name), edition TEXT,
+           site TEXT, labels TEXT NOT NULL DEFAULT '[]')""",
+    """CREATE TABLE IF NOT EXISTS fleet_groups (
+           name TEXT PRIMARY KEY, criteria TEXT NOT NULL, modified TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS fleet_members (
+           group_name TEXT NOT NULL REFERENCES fleet_groups(name) ON DELETE CASCADE,
+           device TEXT NOT NULL REFERENCES devices(name), PRIMARY KEY(group_name,device))""",
+    """CREATE INDEX IF NOT EXISTS fleet_members_device ON fleet_members(device,group_name)""",
+    """CREATE TABLE IF NOT EXISTS incidents (
+           id TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(name),
+           revision TEXT NOT NULL REFERENCES revisions(name), first_seen TEXT NOT NULL,
+           last_seen TEXT NOT NULL, reports INTEGER NOT NULL, state TEXT NOT NULL, ticket TEXT,
+           UNIQUE(device,revision))""",
+    """CREATE TABLE IF NOT EXISTS enrollment_codes (
+           id TEXT PRIMARY KEY, device TEXT NOT NULL, site TEXT NOT NULL, wave TEXT NOT NULL,
+           code_hash TEXT UNIQUE NOT NULL, issued TEXT NOT NULL, expires TEXT NOT NULL,
+           used TEXT, revoked TEXT)""",
+    """CREATE INDEX IF NOT EXISTS enrollment_codes_device ON enrollment_codes(device,expires)""",
+    """CREATE TABLE IF NOT EXISTS archive_keys (
+           device TEXT PRIMARY KEY REFERENCES devices(name), fingerprints TEXT NOT NULL, observed TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS key_transition (
+           id INTEGER PRIMARY KEY CHECK (id=1), old_key TEXT NOT NULL, new_key TEXT NOT NULL, old_expires TEXT,
+           phase TEXT NOT NULL, modified TEXT NOT NULL)""",
+    *temporary_grants.SCHEMAS,
+    *device_identity.SCHEMAS,
+    *quarantine_policy.SCHEMAS,
 )
 CRITICAL_POLICY = ('login', 'ssh', 'remote-access', 'directory-auth', 'authentication', 'pam')
 HEALTH_NAMES = {'services': re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service'),
@@ -126,8 +166,35 @@ def json_bytes(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
 
 
+def package_metadata(path):
+    if path.suffix != '.deb':
+        raise ServiceError('Use os arquivos DEB exatos da transação.')
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as archive:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode):
+            raise ServiceError('O pacote DEB precisa ser um arquivo regular.')
+        try:
+            raw = subprocess.check_output(['/usr/bin/dpkg-deb', '--field', f'/proc/self/fd/{descriptor}', *DEB_FIELDS],
+                                          pass_fds=(descriptor,), timeout=20, stderr=subprocess.DEVNULL,
+                                          env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+            fields = dict(line.split(': ', 1) for line in raw.decode('ascii').splitlines())
+        except (OSError, subprocess.SubprocessError, UnicodeError, ValueError) as error:
+            raise ServiceError(f'Não foi possível ler os metadados de {path.name}.') from error
+        if fields.keys() != DEB_FIELDS.keys() or any(not rule.fullmatch(fields[key]) for key, rule in DEB_FIELDS.items()):
+            raise ServiceError(f'Metadados DEB inválidos em {path.name}.')
+        archive.seek(0)
+        sha256 = hashlib.file_digest(archive, 'sha256').hexdigest()
+        after = os.fstat(descriptor)
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ServiceError(f'O pacote {path.name} mudou durante a leitura.')
+    return {'name': fields['Package'], 'version': fields['Version'], 'architecture': fields['Architecture'],
+            'sha256': sha256}
+
+
 def inventory_fields(value):
-    if not isinstance(value, dict) or value.keys() != {'release', 'free_bytes', 'reboot_pending'}:
+    required = {'release', 'free_bytes', 'reboot_pending'}
+    if not isinstance(value, dict) or not required <= value.keys() <= required | {'edition', 'archive_keys'}:
         raise ServiceError('Inventário inválido.')
     release = value['release']
     free_bytes = value['free_bytes']
@@ -138,6 +205,38 @@ def inventory_fields(value):
     if type(value['reboot_pending']) is not bool:
         raise ServiceError('Estado de reinício inválido.')
     return release, free_bytes, value['reboot_pending']
+
+
+def checked_edition(value):
+    if not isinstance(value, str) or value not in EDITIONS:
+        raise ServiceError('Edição do Linux BR inválida.')
+    return value
+
+
+def checked_labels(value):
+    if not isinstance(value, list) or len(value) > 24:
+        raise ServiceError('Informe até 24 etiquetas.')
+    return sorted({checked(label, NAME, 'Etiqueta inválida.') for label in value})
+
+
+def group_criteria(value):
+    fields = {'edition', 'release', 'site', 'labels'}
+    if not isinstance(value, dict) or not value or not value.keys() <= fields:
+        raise ServiceError('Informe ao menos um critério válido para o grupo.')
+    criteria = {}
+    if 'edition' in value:
+        criteria['edition'] = checked_edition(value['edition'])
+    if 'release' in value:
+        criteria['release'] = checked(value['release'], VERSION, 'Versão inválida.')
+    if 'site' in value:
+        criteria['site'] = checked(value['site'], NAME, 'Unidade inválida.')
+    if 'labels' in value:
+        labels = checked_labels(value['labels'])
+        if labels:
+            criteria['labels'] = labels
+    if not criteria:
+        raise ServiceError('Informe ao menos um critério válido para o grupo.')
+    return criteria
 
 
 def diagnostic_report(value):
@@ -229,10 +328,11 @@ def health_checks(value):
 
 
 class Service:
-    def __init__(self, database, signer=None, public_origin=None):
+    def __init__(self, database, signer=None, public_origin=None, identity_authority=None):
         self.database = Path(database)
         self.signer = signer
         self.public_origin = public_origin
+        self.identity_authority = identity_authority
 
     def connect(self):
         connection = sqlite3.connect(self.database, timeout=5)
@@ -273,23 +373,42 @@ class Service:
                 self.audit(db, 'console', 'cadastro de dispositivo', name)
         return token
 
+    def reset_device_credential(self, device):
+        token = secrets.token_urlsafe(32)
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            for schema in POLICY_SCHEMAS:
+                db.execute(schema)
+            self.enabled_device(db, device)
+            db.execute('UPDATE devices SET token_hash=? WHERE name=?', (digest(token), device))
+            db.execute('DELETE FROM device_certificates WHERE device=?', (device,))
+            db.execute('DELETE FROM device_certificate_nonces WHERE device=?', (device,))
+            db.execute("""UPDATE temporary_grants SET state='revoked',changed=? WHERE device=? AND state='pending'""",
+                       (now().isoformat(), device))
+            self.audit(db, 'console', 'reset-device-certificate', device)
+        return token
+
     def stage(self, revision, paths):
         checked(revision, NAME, 'Revisão inválida.')
-        archives = []
-        for path in paths:
-            if path.suffix != '.deb' or not path.is_file():
-                raise ServiceError('Use os arquivos DEB exatos da transação.')
-            with path.open('rb') as stream:
-                result = hashlib.sha256()
-                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                    result.update(chunk)
-            archives.append(result.hexdigest())
-        if not archives or len(archives) > 512 or len(set(archives)) != len(archives):
-            raise ServiceError('Informe de 1 a 512 arquivos DEB distintos.')
+        if not 1 <= len(paths) <= 512:
+            raise ServiceError('Informe de 1 a 512 arquivos DEB.')
+        packages = sorted((package_metadata(path) for path in paths),
+                          key=lambda item: (item['name'], item['architecture']))
+        archives = sorted(item['sha256'] for item in packages)
+        if len({(item['name'], item['architecture']) for item in packages}) != len(packages):
+            raise ServiceError('Inclua exatamente uma versão para cada combinação de pacote e arquitetura.')
         with closing(self.connect()) as db, db:
+            for schema in POLICY_SCHEMAS:
+                db.execute(schema)
             db.execute('INSERT INTO revisions VALUES(?,?,?)',
-                       (revision, json.dumps(sorted(archives)), now().isoformat()))
+                       (revision, json.dumps(archives), now().isoformat()))
+            db.execute('INSERT INTO revision_packages VALUES(?,?)', (revision, json.dumps(packages)))
             self.audit(db, 'console', 'revisão cadastrada', revision)
+
+    @staticmethod
+    def revision_packages(db, revision):
+        row = db.execute('SELECT packages FROM revision_packages WHERE revision=?', (revision,)).fetchone()
+        return json.loads(row['packages']) if row else None
 
     def stage_policy(self, name, rules):
         checked(name, NAME, 'Identificador de política inválido.')
@@ -461,8 +580,267 @@ class Service:
                                            exported_at=now().isoformat(), interval=interval,
                                            events=[dict(row) for row in rows])))
 
+    def sync_fleet_member(self, db, device, group, criteria):
+        labels = set(json.loads(device['labels'] or '[]'))
+        matches = bool(device['enabled']) and not device['retiring'] and all(
+            set(value) <= labels if key == 'labels' else device[key] == value
+            for key, value in criteria.items())
+        args = group, device['name']
+        if matches:
+            changed = db.execute('INSERT OR IGNORE INTO fleet_members VALUES(?,?)', args).rowcount
+        else:
+            changed = db.execute('DELETE FROM fleet_members WHERE group_name=? AND device=?', args).rowcount
+        if changed:
+            self.audit(db, 'sistema', 'fleet-enter' if matches else 'fleet-exit', f"{group} · {device['name']}")
+
+    @staticmethod
+    def fleet_devices(db, name=None):
+        statement = """SELECT d.name,d.enabled,d.release,a.edition,a.site,a.labels,t.requested AS retiring
+                       FROM devices d LEFT JOIN device_attributes a ON a.device=d.name
+                       LEFT JOIN device_retirements t ON t.device=d.name"""
+        if name is not None:
+            return db.execute(statement + ' WHERE d.name=?', (name,)).fetchall()
+        return db.execute(statement + ' ORDER BY d.name').fetchall()
+
+    def sync_fleet_device(self, db, name):
+        device = self.fleet_devices(db, name)[0]
+        for group in db.execute('SELECT name,criteria FROM fleet_groups'):
+            self.sync_fleet_member(db, device, group['name'], json.loads(group['criteria']))
+
+    def update_inventory(self, db, name, payload):
+        release, free_bytes, reboot = inventory_fields(payload)
+        db.execute('UPDATE devices SET release=?,free_bytes=?,reboot_pending=? WHERE name=?',
+                   (release, free_bytes, reboot, name))
+        if 'edition' in payload:
+            edition = payload['edition']
+            if edition is not None:
+                edition = checked_edition(edition)
+            db.execute('''INSERT INTO device_attributes(device,edition) VALUES(?,?)
+                          ON CONFLICT(device) DO UPDATE SET edition=excluded.edition''', (name, edition))
+        if 'archive_keys' in payload:
+            received = payload['archive_keys']
+            if received is None:
+                db.execute('DELETE FROM archive_keys WHERE device=?', (name,))
+            else:
+                if not isinstance(received, list) or len(received) > 16:
+                    raise ServiceError('Inventário de chaves APT inválido.')
+                keys = sorted({checked(key, KEY_ID, 'Identidade de chave APT inválida.').upper() for key in received})
+                db.execute('''INSERT INTO archive_keys VALUES(?,?,?) ON CONFLICT(device) DO UPDATE
+                              SET fingerprints=excluded.fingerprints, observed=excluded.observed''',
+                           (name, json.dumps(keys), now().isoformat()))
+        self.sync_fleet_device(db, name)
+
+    @staticmethod
+    def transition_status(db):
+        transition = db.execute('SELECT * FROM key_transition WHERE id=1').fetchone()
+        if not transition:
+            return None
+        groups = {wave: {'total': 0, 'new': 0, 'without_old': 0, 'missing': []} for wave in sorted(WAVES)}
+        instant = now()
+        fresh = (instant - timedelta(days=1)).isoformat()
+        for item in db.execute('''SELECT d.name,d.wave,k.fingerprints,k.observed FROM devices d
+                LEFT JOIN archive_keys k ON k.device=d.name LEFT JOIN device_retirements t ON t.device=d.name
+                WHERE d.enabled=1 AND t.requested IS NULL ORDER BY d.name'''):
+            wave = groups[item['wave']]
+            wave['total'] += 1
+            fingerprints = json.loads(item['fingerprints']) if item['observed'] and item['observed'] >= fresh else []
+            if transition['new_key'] in fingerprints:
+                wave['new'] += 1
+                wave['without_old'] += int(transition['old_key'] not in fingerprints)
+            else:
+                wave['missing'].append(item['name'])
+        expires = (window_time(transition['old_expires']) - instant).total_seconds() if transition['old_expires'] else None
+        return {**dict(transition), 'groups': groups,
+                'old_days_remaining': int(expires // 86400) if expires is not None else None}
+
+    def change_transition(self, db, actor, payload):
+        action = payload['action']
+        state = self.transition_status(db)
+        if action == 'open-key-transition':
+            if state and state['phase'] != 'retired':
+                raise ServiceError('Conclua a transição em andamento antes de iniciar outra.', '409 Conflict')
+            old, new = [checked(payload.get(key), KEY_ID, 'Impressão digital inválida.').upper() for key in ('old', 'new')]
+            expiry = payload.get('old_expires')
+            if expiry is not None:
+                expiry = window_time(expiry).isoformat(timespec='seconds')
+            if old == new:
+                raise ServiceError('Selecione duas chaves diferentes.')
+            db.execute('INSERT OR REPLACE INTO key_transition VALUES(1,?,?,?,?,?)',
+                       (old, new, expiry, 'pilot', now().isoformat()))
+            self.audit(db, actor, action, f'{old} → {new}')
+            return {'ok': True}
+        if not state or payload.get('expected_modified') != state['modified']:
+            raise ServiceError('A transição mudou. Atualize o painel.', '409 Conflict')
+        phase = state['phase']
+        pilot = state['groups']['pilot']
+        general = state['groups']['general']
+        if not (pilot['total'] or general['total']):
+            raise ServiceError('Nenhum dispositivo ativo está disponível para conferir a transição.', '409 Conflict')
+        if phase == 'pilot' and pilot['total'] and pilot['new'] == pilot['total']:
+            updated = 'general'
+        elif phase == 'general' and all(group['total'] == group['new'] for group in (pilot, general)):
+            if payload.get('signed_publication_confirmed') is not True:
+                raise ServiceError('Confirme a assinatura da publicação com a nova chave antes de avançar.')
+            updated = 'published'
+        elif phase == 'published' and all(group['total'] == group['without_old'] for group in (pilot, general)):
+            updated = 'retired'
+        else:
+            raise ServiceError('Aguarde o inventário atualizado de todos os equipamentos da etapa.', '409 Conflict')
+        db.execute('UPDATE key_transition SET phase=?,modified=? WHERE id=1', (updated, now().isoformat()))
+        self.audit(db, actor, action, f"{state['new_key']} · {updated}")
+        return {'ok': True}
+
+    def change_fleet(self, db, actor, payload):
+        action = payload['action']
+        target = checked(payload.get('target'), NAME, 'Identificador inválido.')
+        if action == 'set-device-attributes':
+            if not self.fleet_devices(db, target):
+                raise ServiceError('Dispositivo não encontrado.', '404 Not Found')
+            site = payload.get('site')
+            if site is not None:
+                site = checked(site, NAME, 'Unidade inválida.')
+            labels = checked_labels(payload.get('labels'))
+            db.execute('''INSERT INTO device_attributes(device,site,labels) VALUES(?,?,?)
+                          ON CONFLICT(device) DO UPDATE SET site=excluded.site,labels=excluded.labels''',
+                       (target, site, json.dumps(labels)))
+            self.audit(db, actor, action, target)
+            self.sync_fleet_device(db, target)
+            return {'ok': True}
+
+        previous = db.execute('SELECT modified FROM fleet_groups WHERE name=?', (target,)).fetchone()
+        if payload.get('expected_modified') != (previous['modified'] if previous else None):
+            raise ServiceError('O grupo foi alterado. Atualize o painel.', '409 Conflict')
+        if action == 'delete-fleet-group':
+            if not previous:
+                raise ServiceError('Grupo não encontrado.', '404 Not Found')
+            for row in db.execute('SELECT device FROM fleet_members WHERE group_name=?', (target,)):
+                self.audit(db, 'sistema', 'fleet-exit', f"{target} · {row['device']}")
+            db.execute('DELETE FROM fleet_groups WHERE name=?', (target,))
+        else:
+            criteria = group_criteria(payload.get('criteria'))
+            if not previous and db.execute('SELECT COUNT(*) FROM fleet_groups').fetchone()[0] >= 128:
+                raise ServiceError('Limite de 128 grupos dinâmicos atingido.')
+            db.execute('''INSERT INTO fleet_groups VALUES(?,?,?) ON CONFLICT(name)
+                          DO UPDATE SET criteria=excluded.criteria,modified=excluded.modified''',
+                       (target, json.dumps(criteria), now().isoformat()))
+            for device in self.fleet_devices(db):
+                self.sync_fleet_member(db, device, target, criteria)
+        self.audit(db, actor, action, target)
+        return {'ok': True}
+
+    def link_incident(self, db, actor, payload):
+        identifier = checked(payload.get('target'), REQUEST_ID, 'Identificador de ocorrência inválido.')
+        ticket = checked(payload.get('ticket'), TICKET_ID, 'Identificador de chamado inválido.')
+        incident = db.execute('SELECT ticket FROM incidents WHERE id=?', (identifier,)).fetchone()
+        if not incident:
+            raise ServiceError('Ocorrência não encontrada.', '404 Not Found')
+        if incident['ticket'] != payload.get('expected_ticket'):
+            raise ServiceError('O chamado mudou. Atualize o painel.', '409 Conflict')
+        db.execute('UPDATE incidents SET ticket=? WHERE id=?', (ticket, identifier))
+        self.audit(db, actor, 'link-incident', f'{identifier} · {ticket}')
+        return {'ok': True}
+
+    def issue_enrollment(self, db, actor, payload):
+        site = checked(payload.get('site'), NAME, 'Unidade inválida.')
+        wave = payload.get('wave')
+        if not isinstance(wave, str) or wave not in WAVES:
+            raise ServiceError('Onda inválida.')
+        hours = payload.get('hours')
+        if type(hours) is not int or not 1 <= hours <= 168:
+            raise ServiceError('O prazo do código deve ficar entre 1 e 168 horas.')
+        devices = payload.get('devices')
+        if not isinstance(devices, list) or not 1 <= len(devices) <= 50:
+            raise ServiceError('Informe de 1 a 50 dispositivos por lote.')
+        names = [checked(name, NAME, 'Identificador de dispositivo inválido.') for name in devices]
+        if len(names) != len(set(names)):
+            raise ServiceError('Cada nome de dispositivo deve aparecer uma única vez.')
+        instant = now()
+        issued = instant.isoformat()
+        expires = (instant + timedelta(hours=hours)).isoformat()
+        codes = []
+        for name in names:
+            exists = db.execute('SELECT 1 FROM devices WHERE name=?', (name,)).fetchone()
+            pending = db.execute('''SELECT 1 FROM enrollment_codes WHERE device=? AND used IS NULL
+                                    AND revoked IS NULL AND expires>?''', (name, issued)).fetchone()
+            if exists or pending:
+                raise ServiceError(f'O dispositivo {name} já foi cadastrado ou tem código em aberto.', '409 Conflict')
+            identifier = secrets.token_hex(16)
+            code = secrets.token_urlsafe(32)
+            db.execute('INSERT INTO enrollment_codes VALUES(?,?,?,?,?,?,?,NULL,NULL)',
+                       (identifier, name, site, wave, digest(code), issued, expires))
+            codes.append({'id': identifier, 'device': name, 'code': code})
+            self.audit(db, actor, 'issue-enrollment', name)
+        return {'codes': codes, 'expires': expires}
+
+    def revoke_enrollment(self, db, actor, payload):
+        identifier = checked(payload.get('target'), REQUEST_ID, 'Identificador de cadastro inválido.')
+        instant = now().isoformat()
+        row = db.execute('SELECT * FROM enrollment_codes WHERE id=?', (identifier,)).fetchone()
+        if not row or row['used'] or row['revoked'] or row['expires'] <= instant:
+            raise ServiceError('O código já não está aguardando cadastro.', '409 Conflict')
+        db.execute('UPDATE enrollment_codes SET revoked=? WHERE id=?', (instant, identifier))
+        self.audit(db, actor, 'revoke-enrollment', row['device'])
+        return {'ok': True}
+
+    def enroll(self, db, payload):
+        code = checked(payload.get('code'), TOKEN, 'Código de cadastro inválido.')
+        token = checked(payload.get('device_secret'), TOKEN, 'Credencial de dispositivo inválida.')
+        expected = self.active(db)['organization']
+        if payload.get('organization') != expected:
+            raise ServiceError('O endereço confere, mas a organização informada é diferente.', '409 Conflict')
+        if secrets.compare_digest(code, token):
+            raise ServiceError('A credencial permanente precisa ser independente do código de cadastro.')
+        instant = now().isoformat()
+        row = db.execute('SELECT * FROM enrollment_codes WHERE code_hash=?', (digest(code),)).fetchone()
+        if not row or row['revoked'] or row['expires'] <= instant:
+            raise ServiceError('Código indisponível para uso.', '403 Forbidden')
+        token_hash = digest(token)
+        name = row['device']
+        if row['used']:
+            device = db.execute('SELECT enabled,token_hash FROM devices WHERE name=?', (name,)).fetchone()
+            if not device or not device['enabled'] or not secrets.compare_digest(device['token_hash'], token_hash):
+                raise ServiceError('Código indisponível para uso.', '403 Forbidden')
+        else:
+            if db.execute('SELECT 1 FROM devices WHERE name=? OR token_hash=?', (name, token_hash)).fetchone():
+                raise ServiceError('Identidade de dispositivo já cadastrada.', '409 Conflict')
+            db.execute('INSERT INTO devices(name,wave,token_hash,last_contact) VALUES(?,?,?,?)',
+                       (name, row['wave'], token_hash, instant))
+            db.execute('INSERT INTO device_attributes(device,site) VALUES(?,?)', (name, row['site']))
+            db.execute('UPDATE enrollment_codes SET used=? WHERE id=?', (instant, row['id']))
+            self.sync_fleet_device(db, name)
+            self.audit(db, name, 'redeem-enrollment', row['site'])
+        return {'organization': expected, 'device': name, 'wave': row['wave'], 'site': row['site']}
+
     def change(self, db, actor, payload):
         action, target = payload.get('action'), payload.get('target')
+        if action in ('request-quarantine', 'release-quarantine'):
+            if not self.signer:
+                raise ServiceError('Ative a assinatura da organização antes de alterar o isolamento.', '503 Service Unavailable')
+            try:
+                return quarantine_policy.change(db, actor, payload, now(), self.audit, self.enabled_device)
+            except ServiceError:
+                raise
+            except ValueError as error:
+                raise ServiceError(str(error), '409 Conflict') from error
+        if action in ('issue-temporary-grant', 'revoke-temporary-grant'):
+            if not self.signer:
+                raise ServiceError('Ative a assinatura da organização antes de emitir autorizações.', '503 Service Unavailable')
+            try:
+                return temporary_grants.change(db, actor, payload, now(), self.audit, self.enabled_device)
+            except ServiceError:
+                raise
+            except ValueError as error:
+                raise ServiceError(str(error)) from error
+        if action in ('open-key-transition', 'advance-key-transition'):
+            return self.change_transition(db, actor, payload)
+        if action == 'issue-enrollment':
+            return self.issue_enrollment(db, actor, payload)
+        if action == 'revoke-enrollment':
+            return self.revoke_enrollment(db, actor, payload)
+        if action in ('set-device-attributes', 'set-fleet-group', 'delete-fleet-group'):
+            return self.change_fleet(db, actor, payload)
+        if action == 'link-incident':
+            return self.link_incident(db, actor, payload)
         if action in ('set-window', 'clear-window'):
             return self.change_window(db, actor, payload)
         if action in ('assign-policy', 'approve-policy', 'clear-policy', 'pause-policy', 'resume-policy'):
@@ -471,6 +849,7 @@ class Service:
             self.enabled_device(db, target)
             db.execute('INSERT INTO device_retirements(device,requested) VALUES(?,?)',
                        (target, now().isoformat()))
+            self.sync_fleet_device(db, target)
             self.audit(db, actor, action, target)
             return {'ok': True}
         active = self.active(db)
@@ -520,6 +899,7 @@ class Service:
             if not db.execute('UPDATE devices SET enabled=? WHERE name=?',
                               (action == 'enable-device', target)).rowcount:
                 raise ServiceError('Dispositivo não encontrado.')
+            self.sync_fleet_device(db, target)
         else:
             raise ServiceError('Ação de administração inválida.')
         self.audit(db, actor, action, target)
@@ -527,9 +907,7 @@ class Service:
 
     def manifest(self, db, device, payload):
         nonce = checked(payload.get('nonce'), HASH, 'Solicitação de manifesto inválida.')
-        release, free_bytes, reboot = inventory_fields(payload.get('inventory'))
-        db.execute('UPDATE devices SET release=?,free_bytes=?,reboot_pending=? WHERE name=?',
-                   (release, free_bytes, reboot, device['name']))
+        self.update_inventory(db, device['name'], payload.get('inventory'))
         active = self.active(db)
         revision = active['revision']
         if not revision:
@@ -551,6 +929,9 @@ class Service:
                     'issued_at': instant.isoformat(), 'expires_at': expires.isoformat(),
                     'waves': waves, 'archives': json.loads(row['archives']), 'nonce': nonce,
                     'device': device['name'], 'wave': device['wave']}
+        packages = self.revision_packages(db, revision)
+        if packages is not None:
+            manifest['packages'] = packages
         if window:
             manifest['maintenance_window'] = window
         signed = self.signer(json_bytes(manifest))
@@ -581,12 +962,38 @@ class Service:
         if retirement:
             raise ServiceError('O dispositivo foi encaminhado para retirada.', '403 Forbidden')
         db.execute('UPDATE devices SET last_contact=? WHERE name=?', (now().isoformat(), name))
+        if path == quarantine_policy.PATH and method == 'POST':
+            if not self.signer:
+                raise ServiceError('Assinatura do isolamento indisponível.', '503 Service Unavailable')
+            instant = now()
+            try:
+                data = quarantine_policy.operate(db, name, payload, instant, self.audit)
+            except ValueError as error:
+                raise ServiceError(str(error), '409 Conflict') from error
+            if payload['verb'] != 'status':
+                return data
+            nonce = checked(payload.get('nonce'), REQUEST_ID, 'Solicitação de isolamento inválida.')
+            authorization = {'schema': 1, 'kind': 'linuxbr-quarantine', 'issued': instant.isoformat(),
+                             'organization': self.active(db)['organization'], 'device': name, 'nonce': nonce, **data}
+            return self.signer(json_bytes(authorization))
+        if path == '/v1/temporary-operation' and method == 'POST':
+            if not self.signer:
+                raise ServiceError('Assinatura da organização indisponível.', '503 Service Unavailable')
+            instant = now()
+            try:
+                data = temporary_grants.operate(db, name, payload, instant, self.audit)
+            except ValueError as error:
+                raise ServiceError(str(error), '409 Conflict') from error
+            if payload['verb'] == 'result':
+                return data
+            signed = {'schema': 1, 'kind': 'linuxbr-temporary-operation', 'issued': instant.isoformat(),
+                      'organization': self.active(db)['organization'], 'device': name,
+                      **{field: payload[field] for field in ('nonce', 'username', 'uid', 'verb')}, **data}
+            return self.signer(json_bytes(signed))
         if path == '/v1/manifest' and method == 'POST':
             return self.manifest(db, device, payload)
         if path == '/v1/inventory' and method == 'POST':
-            release, free_bytes, reboot = inventory_fields(payload)
-            db.execute('UPDATE devices SET release=?,free_bytes=?,reboot_pending=? WHERE name=?',
-                       (release, free_bytes, reboot, name))
+            self.update_inventory(db, name, payload)
             return {'ok': True}
         if path == '/v1/health-checks' and method == 'POST':
             revision = checked(payload.get('revision'), NAME, 'Revisão inválida.')
@@ -634,6 +1041,12 @@ class Service:
                 db.execute('UPDATE results SET state=?,checked=? WHERE device=? AND revision=?',
                            (state, now().isoformat(), name, revision))
                 self.audit(db, name, state, revision)
+            if state in ('failed', 'restored'):
+                timestamp = now().isoformat()
+                db.execute('''INSERT INTO incidents VALUES(?,?,?,?,?,1,?,NULL) ON CONFLICT(device,revision)
+                              DO UPDATE SET last_seen=excluded.last_seen,reports=incidents.reports+1,
+                                            state=excluded.state''',
+                           (secrets.token_hex(16), name, revision, timestamp, timestamp, state))
             return {'ok': True}
         if path == '/v1/diagnostic' and method == 'GET':
             row = db.execute("""SELECT d.id,d.expires,c.operator FROM diagnostics d
@@ -676,6 +1089,14 @@ class Service:
     def dashboard(self, db):
         active = self.active(db)
         window = self.maintenance_window(db, active['revision'])
+        groups = {row['name']: dict(name=row['name'], criteria=json.loads(row['criteria']),
+                                    modified=row['modified'], members=[])
+                  for row in db.execute('SELECT * FROM fleet_groups ORDER BY name')}
+        for row in db.execute('SELECT group_name,device FROM fleet_members ORDER BY device'):
+            groups[row['group_name']]['members'].append(row['device'])
+        metadata = {row['name']: {'edition': row['edition'], 'site': row['site'],
+                                  'labels': json.loads(row['labels'] or '[]')}
+                    for row in self.fleet_devices(db)}
         return {'active': {**dict(active), 'window_state': window_state(window, now())},
                 'revisions': [{'name': row['name'], 'created': row['created'],
                                'window': {'starts_at': row['starts_at'], 'ends_at': row['ends_at']}
@@ -685,7 +1106,7 @@ class Service:
                     ORDER BY r.created DESC LIMIT 200""")],
                 'policies': [dict(row) for row in db.execute(
                     'SELECT name,created FROM policy_profiles ORDER BY created DESC LIMIT 200')],
-                'devices': [dict(row) for row in db.execute("""
+                'devices': [{**dict(row), **metadata[row['name']]} for row in db.execute("""
                     SELECT d.name,d.wave,d.enabled,d.last_contact,d.release,d.free_bytes,
                            d.reboot_pending,r.state,r.checked,a.profile,
                            e.expires AS policy_paused_until, p.profile AS policy_pending,
@@ -701,7 +1122,55 @@ class Service:
                 """, (active['revision'], now().isoformat(), now().isoformat()))],
                 'diagnostics': [dict(row) for row in db.execute("""SELECT id,device,created,expires,state,
                     completed FROM diagnostics ORDER BY created DESC LIMIT 200""")],
+                'fleet_groups': list(groups.values()),
+                'fleet_events': [dict(row) for row in db.execute("""SELECT checked,action,target FROM audit
+                    WHERE action IN ('fleet-enter','fleet-exit') ORDER BY id DESC LIMIT 100""")],
+                'incidents': [dict(row) for row in db.execute('SELECT * FROM incidents ORDER BY last_seen DESC LIMIT 200')],
+                'enrollment': [dict(row) for row in db.execute('''SELECT id,device,site,wave,issued,expires,used,revoked,
+                    CASE WHEN used IS NOT NULL THEN 'used' WHEN revoked IS NOT NULL THEN 'revoked'
+                         WHEN expires<=? THEN 'expired' ELSE 'pending' END AS state
+                    FROM enrollment_codes ORDER BY issued DESC LIMIT 200''', (now().isoformat(),))],
+                'key_transition': self.transition_status(db),
+                'temporary_grants': temporary_grants.list_grants(db, now()),
+                'device_certificates': device_identity.status(db, now()),
+                'device_quarantine': quarantine_policy.status(db, now()),
                 'audit': [dict(row) for row in db.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')]}
+
+    def device_proof(self, db, actor, method, path, payload, environ):
+        name = actor['name']
+        row = device_identity.row_for(db, name)
+        activate = method == 'POST' and path == device_identity.IDENTITY_PATH and payload.get('verb') == 'activate'
+        if not activate and (not row or not row['current_fingerprint']):
+            return None
+        if not self.identity_authority or row is None:
+            raise ServiceError('Identidade de equipamento não está disponível.', '401 Unauthorized')
+        try:
+            return device_identity.validate_request(db, self.identity_authority, row, self.active(db)['organization'],
+                                                    name, method, path, payload, environ, now())
+        except ValueError as error:
+            raise ServiceError(str(error), '401 Unauthorized') from error
+
+    def device_certificate(self, db, actor, method, payload, proved):
+        enabled = self.enabled_device(db, actor['name'])
+        if method != 'POST' or not self.identity_authority or not self.signer:
+            raise ServiceError('A emissão de identidade do equipamento não está disponível.', '503 Service Unavailable')
+        name = enabled['name']
+        organization = self.active(db)['organization']
+        instant = now()
+        nonce = checked(payload.get('nonce'), REQUEST_ID, 'Solicitação de identidade inválida.')
+        verb = payload.get('verb')
+        try:
+            if verb == 'issue':
+                answer = device_identity.prepared(db, self.identity_authority, organization, name, payload, instant, self.audit)
+            elif verb == 'activate' and proved:
+                answer = device_identity.activate(db, name, proved, instant, self.audit)
+            else:
+                raise ValueError('Operação de identidade inválida.')
+        except ValueError as error:
+            raise ServiceError(str(error), '409 Conflict') from error
+        signed = {'schema': 1, 'kind': 'linuxbr-device-certificate', 'organization': organization, 'device': name,
+                  'issued': instant.isoformat(), 'verb': verb, 'nonce': nonce, **answer}
+        return self.signer(json_bytes(signed))
 
     def credential(self, db, header, admin, retirement=False):
         kind, _, value = header.partition(' ')
@@ -739,12 +1208,15 @@ class Service:
 
     def dispatch(self, environ):
         path, method = environ['PATH_INFO'], environ['REQUEST_METHOD']
+        enrollment = method == 'POST' and path == '/v1/enrollment'
         admin = path in ('/', '/panel.js', '/panel.css', '/v1/admin/status', '/v1/admin/policy-simulation',
-                         '/v1/admin/action', '/v1/admin/report', '/v1/admin/audit-export')
+                         '/v1/admin/action', '/v1/admin/report', '/v1/admin/audit-export',
+                         '/v1/admin/revision-packages')
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            actor = self.credential(db, environ.get('HTTP_AUTHORIZATION', ''), admin, path == '/v1/retirement')
-            if not actor:
+            actor = None if enrollment else self.credential(db, environ.get('HTTP_AUTHORIZATION', ''), admin,
+                                                            path == '/v1/retirement')
+            if not actor and not enrollment:
                 extra = [('WWW-Authenticate', 'Basic realm="Linux BR"')] if admin else []
                 return '401 Unauthorized', 'application/json', json_bytes({'error': 'Acesso recusado.'}), extra
             if method == 'POST':
@@ -759,7 +1231,9 @@ class Service:
             for schema in POLICY_SCHEMAS:
                 db.execute(schema)
             self.prune(db)
-            if admin:
+            if enrollment:
+                result = self.enroll(db, payload)
+            elif admin:
                 assets = {'/': ('panel.html', 'text/html; charset=utf-8'),
                           '/panel.js': ('panel.js', 'application/javascript; charset=utf-8'),
                           '/panel.css': ('panel.css', 'text/css; charset=utf-8')}
@@ -769,6 +1243,11 @@ class Service:
                 if method == 'GET' and path == '/v1/admin/status':
                     result = self.dashboard(db)
                     result['operator_role'] = actor['role']
+                elif method == 'POST' and path == '/v1/admin/revision-packages':
+                    revision = checked(payload.get('revision'), NAME, 'Revisão inválida.')
+                    if not db.execute('SELECT 1 FROM revisions WHERE name=?', (revision,)).fetchone():
+                        raise ServiceError('Revisão não encontrada.', '404 Not Found')
+                    result = {'revision': revision, 'packages': self.revision_packages(db, revision)}
                 elif method == 'POST' and path == '/v1/admin/policy-simulation':
                     if actor['role'] not in ('admin', 'audit'):
                         raise ServiceError('O papel deste operador não permite simular a política.', '403 Forbidden')
@@ -783,8 +1262,8 @@ class Service:
                         raise ServiceError('Operação desconhecida.')
                     allowed = {
                         'release': {'pilot', 'promote', 'pause', 'resume', 'retire',
-                                    'set-window', 'clear-window'},
-                        'support': {'diagnostic', 'delete-diagnostic'},
+                                    'set-window', 'clear-window', 'open-key-transition', 'advance-key-transition'},
+                        'support': {'diagnostic', 'delete-diagnostic', 'link-incident'},
                         'audit': set(),
                     }
                     if action == 'approve-policy' and actor['role'] != 'audit':
@@ -808,13 +1287,30 @@ class Service:
                 else:
                     raise ServiceError('Operação desconhecida.', '404 Not Found')
             else:
+                proved = self.device_proof(db, actor, method, path, payload, environ)
+                db.execute('SAVEPOINT device_request')
                 try:
-                    result = self.client(db, actor, method, path, payload)
+                    if path == device_identity.IDENTITY_PATH:
+                        result = self.device_certificate(db, actor, method, payload, proved)
+                    else:
+                        result = self.client(db, actor, method, path, payload)
                 except ServiceError as error:
                     # A valid authenticated request confirms contact, even if a wave is paused.
                     if path in ('/v1/manifest', '/v1/policy') and error.status == '409 Conflict':
+                        db.execute('RELEASE device_request')
                         return error.status, 'application/json', json_bytes({'error': str(error)}), []
+                    db.execute('ROLLBACK TO device_request')
+                    db.execute('RELEASE device_request')
+                    if proved:
+                        db.commit()
                     raise
+                except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
+                    db.execute('ROLLBACK TO device_request')
+                    db.execute('RELEASE device_request')
+                    if proved:
+                        db.commit()
+                    raise
+                db.execute('RELEASE device_request')
             if isinstance(result, bytes):
                 return '200 OK', 'application/octet-stream', result, []
             return '200 OK', 'application/json', json_bytes(result), []
@@ -856,9 +1352,10 @@ def gpg_signer(home, key):
 
 
 def application(environ, start_response):
+    identity = os.environ.get('LINUXBR_DEVICE_CA')
     service = Service(os.environ['LINUXBR_WAVE_DB'],
                       gpg_signer(os.environ['LINUXBR_WAVE_GNUPG'], os.environ['LINUXBR_WAVE_KEY']),
-                      os.environ['LINUXBR_WAVE_ORIGIN'])
+                      os.environ['LINUXBR_WAVE_ORIGIN'], device_identity.Authority(identity) if identity else None)
     return service(environ, start_response)
 
 
@@ -873,6 +1370,8 @@ def main(argv=None):
     device = commands.add_parser('device')
     device.add_argument('name')
     device.add_argument('wave', choices=sorted(WAVES))
+    recover = commands.add_parser('reset-device-identity')
+    recover.add_argument('name')
     stage = commands.add_parser('stage')
     stage.add_argument('revision')
     stage.add_argument('archives', nargs='+', type=Path)
@@ -890,6 +1389,8 @@ def main(argv=None):
             service.initialize(args.organization)
         elif args.command in ('operator', 'device'):
             print(service.register(args.name, getattr(args, 'wave', None), getattr(args, 'role', 'admin')))
+        elif args.command == 'reset-device-identity':
+            print(service.reset_device_credential(args.name))
         elif args.command == 'stage':
             service.stage(args.revision, args.archives)
         elif args.command in ('stage-policy', 'stage-health'):

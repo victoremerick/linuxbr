@@ -43,7 +43,9 @@ class Audio(QWidget):
         select=QPushButton('Aplicar perfil');select.clicked.connect(self.set_profile);profile_row.addWidget(select);dev.addLayout(profile_row)
         self.format=QLabel();self.format.setWordWrap(True);dev.addWidget(self.format)
         routes=QPushButton('Saídas para chamadas, mídia e jogos');routes.clicked.connect(self.audio_routes)
-        dev.addWidget(routes,0,Qt.AlignmentFlag.AlignLeft);dev.addStretch()
+        dev.addWidget(routes,0,Qt.AlignmentFlag.AlignLeft)
+        bluetooth=QPushButton('Perfis de áudio Bluetooth…');bluetooth.clicked.connect(self.bluetooth_profiles)
+        dev.addWidget(bluetooth,0,Qt.AlignmentFlag.AlignLeft);dev.addStretch()
         tabs.addTab(devices,'Dispositivos')
         mixer=QWidget();mix=QVBoxLayout(mixer)
         info=QLabel('Volume e roteamento dos aplicativos em uso. O WirePlumber pode restaurar a escolha de dispositivo quando o aplicativo abrir novamente.')
@@ -114,6 +116,10 @@ class Audio(QWidget):
         if not self.cards.currentData() or not self.profile.currentData():return
         if QMessageBox.question(self,'Alterar perfil de áudio','Alterar o perfil pode desconectar temporariamente saídas e entradas de áudio. Continuar?')!=QMessageBox.StandardButton.Yes:return
         self.change('set-card-profile',self.cards.currentData(),self.profile.currentData())
+
+    def bluetooth_profiles(self):
+        if not QProcess.startDetached('/usr/bin/linuxbr-bluetooth-audio', [])[0]:
+            self.status.setText('Não foi possível abrir os perfis de áudio Bluetooth.')
 
     def default(self,selector,command):
         if selector.currentData():self.change(command,selector.currentData())

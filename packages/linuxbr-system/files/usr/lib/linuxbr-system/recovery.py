@@ -4,13 +4,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 from PyQt6.QtCore import QProcess, QTimer, Qt
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFrame, QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+    QFileDialog, QFormLayout, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 from visual_style import BUTTONS
 
 
@@ -55,6 +56,10 @@ class RecoveryPage(QWidget):
                  'Backup em outro computador…':'folder-remote',
                  'Conferir último backup, destino e espaço':'security-high',
                  'Conferir condições antes de atualizar':'system-software-update',
+                 'Política de energia, rede e espaço…':'preferences-system-power-management',
+                 'Atualizar com um lote assinado em mídia removível…':'drive-removable-media-usb',
+                 'Cadastrar este computador na organização…':'network-workgroup',
+                 'Atualizar chave pública do repositório…':'dialog-password',
                  'Explorar e restaurar uma cópia com versões…':'document-revert',
                  'Abrir arquivos de uma cópia simples…':'document-open-folder',
                  'Ver discos e espaço disponível':'drive-harddisk',
@@ -64,6 +69,7 @@ class RecoveryPage(QWidget):
                  'Conferir rede e conexão':'network-wireless',
                  'Abrir Este computador':'computer',
                  'Consultar discos e partições':'partitionmanager',
+                 'Imagens de disco e ensaio em VM…':'drive-harddisk',
                  'Abrir guia de recuperação':'help-browser',
                  'Salvar informações para suporte…':'document-save',
                  'Abrir instalador do Linux BR':'system-software-install',
@@ -71,6 +77,7 @@ class RecoveryPage(QWidget):
                  'Recuperar atualização…':'edit-undo',
                  'Revisar resultado da atualização gerenciada…':'document-preview',
                  'Gerar diagnóstico…':'document-export',
+                 'Exportar componentes instalados (SBOM)…':'view-list-details',
                  'Consultar linha do tempo…':'view-calendar-timeline',
                  'Reparar preferências da área de trabalho…':'preferences-desktop',
                  'Preparar mídia de recuperação…':'drive-removable-media-usb',
@@ -118,15 +125,22 @@ class RecoveryPage(QWidget):
         body = self.page('Atualizações')
         self.update_status = plain('Consultando a versão e as fontes locais de atualização…')
         body.addWidget(self.update_status)
+        self.button(body,'Verificar e atualizar o Linux BR',callback=self.update_complete_release)
         self.button(body,'Atualizar informações',callback=self.refresh_update_status)
         self.button(body,'Conferir condições antes de atualizar',['linuxbr-maintenance','--section','protection'])
+        self.conditions_button = self.button(body, 'Política de energia, rede e espaço…', callback=self.load_conditions)
+        self.offline_update_button = self.button(body, 'Atualizar com um lote assinado em mídia removível…',
+                                                  callback=self.open_offline_update)
+        self.apt_key_button = self.button(body, 'Atualizar chave pública do repositório…', callback=self.apt_key_transition)
         if Path('/etc/linuxbr/update-waves.json').is_file():
             self.wave_button = self.button(body, 'Revisar resultado da atualização gerenciada…',
                                            callback=self.review_wave)
+        else:
+            self.enrollment_button = self.button(body, 'Cadastrar este computador na organização…',
+                                                 callback=self.enroll_device)
         self.button(body,'Ler novidades desta versão',['xdg-open','/usr/share/doc/linuxbr-system/README.md'])
         self.button(body,'Pontos de restauração do sistema',callback=lambda:self.tabs.setCurrentIndex(3))
-        body.addWidget(plain('O Discover mostra as atualizações disponíveis, suas fontes e as confirmações necessárias. '
-                            'Use energia estável e mantenha uma cópia recente dos documentos.'))
+        body.addWidget(plain('O Linux BR verifica novas vers\u00f5es periodicamente e atualiza a edi\u00e7\u00e3o completa. Mantenha uma c\u00f3pia recente dos seus documentos.'))
         self.button(body,'Ver atualizações do sistema e dos aplicativos',['linuxbr-store','--updates'])
         self.button(body,'Gerenciar programas instalados',['linuxbr-store','--installed'])
         self.button(body,'Abrir Loja Linux BR',['linuxbr-store'])
@@ -137,6 +151,204 @@ class RecoveryPage(QWidget):
         self.button(body,'Conferir rede e conexão',['linuxbr-system','--page','Rede'])
         body.addStretch()
         QTimer.singleShot(0,self.refresh_update_status)
+
+    def update_complete_release(self):
+        from release_update_gui import ReleaseUpdateDialog
+        dialog = ReleaseUpdateDialog(self)
+        dialog.exec()
+        self.refresh_update_status()
+
+    def load_conditions(self):
+        from desktop_jobs import Query
+        from snapshot_service import condition_status
+
+        self.conditions_button.setEnabled(False)
+        task = self.conditions_query = Query(condition_status, self)
+        task.result.connect(self.edit_conditions)
+        task.failed.connect(lambda error: QMessageBox.warning(self, 'Condições para atualizar', error))
+        task.finished.connect(lambda: self.conditions_button.setEnabled(True))
+        task.finished.connect(task.deleteLater)
+        task.start()
+
+    def enroll_device(self):
+        from desktop_jobs import Command
+
+        dialogue = QDialog(self)
+        dialogue.setWindowTitle('Cadastrar este computador na organização')
+        dialogue.setMinimumWidth(490)
+        layout = QVBoxLayout(dialogue)
+        layout.addWidget(plain('Confirme com a TI o endereço do serviço e a chave pública de gestão instalada. '
+                               'Use o código destinado a este equipamento.'))
+        form = QFormLayout()
+        layout.addLayout(form)
+        organization = QLineEdit()
+        endpoint = QLineEdit()
+        endpoint.setPlaceholderText('https://ondas.exemplo.interno')
+        code = QLineEdit()
+        code.setEchoMode(QLineEdit.EchoMode.Password)
+        local_ca = QCheckBox('Usar o certificado de autoridade instalado pela TI')
+        form.addRow('Organização', organization)
+        form.addRow('Endereço HTTPS', endpoint)
+        form.addRow('Código de uso único', code)
+        form.addRow(local_ca)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        apply = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        apply.setText('Cadastrar…')
+        apply.setEnabled(False)
+
+        def validate():
+            apply.setEnabled(all(widget.text().strip() for widget in (organization, endpoint, code)))
+
+        for widget in (organization, endpoint, code):
+            widget.textChanged.connect(validate)
+        buttons.accepted.connect(dialogue.accept)
+        buttons.rejected.connect(dialogue.reject)
+        layout.addWidget(buttons)
+        if dialogue.exec() != QDialog.DialogCode.Accepted:
+            return
+        arguments = ['/usr/bin/pkexec', '/usr/lib/linuxbr-system/organization_enrollment.py',
+                     organization.text().strip(), endpoint.text().strip(), '--read-code-stdin']
+        if local_ca.isChecked():
+            arguments.append('--local-ca')
+        secret = (code.text().strip() + '\n').encode('utf-8')
+        code.clear()
+        job = Command('Cadastrar computador na organização', arguments, self, input_data=secret)
+        job.completed.connect(lambda status: self.enrollment_button.setEnabled(status != 0))
+        self.enrollment_button.setEnabled(False)
+
+    def apt_key_transition(self):
+        from desktop_jobs import Command, Query
+
+        artifact, _ = QFileDialog.getOpenFileName(self, 'Escolher transição assinada da chave APT', '',
+                                                  'Transição OpenPGP (*.gpg);;Todos os arquivos (*)')
+        if not artifact:
+            return
+        helper = '/usr/lib/linuxbr-system/apt_key_rotation.py'
+
+        def check():
+            result = subprocess.run(['/usr/bin/python3', helper, 'preview', artifact], text=True,
+                                    timeout=75, capture_output=True, check=False)
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or 'A transição de chave não pôde ser conferida.')
+            return json.loads(result.stdout)
+
+        def show(report):
+            action = ('Instalar a chave nova junto da atual' if report['action'] == 'prepare' else
+                      'Retirar a chave anterior e manter a nova')
+            lines = [action, 'Chave anterior · ' + report['old'], 'Chave nova · ' + report['new'],
+                     'Validade da anterior · ' + (report['old_expires'] or 'Não informada'),
+                     'Validade da nova · ' + (report['new_expires'] or 'Sem data de expiração')]
+            box = QMessageBox(QMessageBox.Icon.Question, 'Conferir transição de chave APT', '\n'.join(lines),
+                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            if box.exec() == QMessageBox.StandardButton.Yes:
+                Command('Atualizar chave pública APT', ['/usr/bin/pkexec', helper, 'apply', artifact,
+                        '--confirm', report['confirm']], self)
+
+        self.apt_key_button.setEnabled(False)
+        task = self.apt_key_query = Query(check, self)
+        task.result.connect(show)
+        task.failed.connect(lambda error: QMessageBox.warning(self, 'Transição de chave APT', error))
+        task.finished.connect(lambda: self.apt_key_button.setEnabled(True))
+        task.finished.connect(task.deleteLater)
+        task.start()
+
+    def open_offline_update(self):
+        from desktop_jobs import Command, Query
+
+        helper = '/usr/lib/linuxbr-system/offline_update.py'
+        media = QFileDialog.getExistingDirectory(self, 'Escolher pasta do lote assinado', '/media')
+        if not media:
+            return
+
+        def review():
+            checked = subprocess.run(['/usr/bin/python3', helper, 'preview', media], text=True,
+                                     timeout=900, capture_output=True, check=False)
+            if checked.returncode:
+                raise ValueError(checked.stderr.strip() or 'O lote assinado não pôde ser conferido.')
+            return json.loads(checked.stdout)
+
+        def display(plan):
+            revision = plan['revision']
+            if not plan['packages']:
+                QMessageBox.information(self, 'Atualização por mídia removível',
+                                        'Os pacotes da revisão já estão presentes.')
+                return
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Revisar atualização por mídia removível')
+            dialog.resize(610, 410)
+            body = QVBoxLayout(dialog)
+            body.addWidget(plain(f"Revisão {revision} · {plan['edition']} · {plan['architecture']}"))
+            body.addWidget(plain('Assinatura, edição, arquitetura e dependências conferidas. '
+                                 'Mantenha a mídia conectada até a conclusão.'))
+            packages = QPlainTextEdit('\n'.join(f'{name} · {version} · {arch}'
+                                               for name, arch, version in plan['packages']))
+            packages.setReadOnly(True)
+            packages.setAccessibleName('Pacotes que o APT irá instalar pela mídia')
+            body.addWidget(packages, 1)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+            apply = buttons.addButton('Aplicar revisão…', QDialogButtonBox.ButtonRole.AcceptRole)
+            apply.setAutoDefault(False)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            body.addWidget(buttons)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                Command('Aplicar atualização por mídia removível', ['/usr/bin/pkexec', helper, 'apply',
+                        media, '--confirm', plan['confirmation']], self)
+
+        self.offline_update_button.setEnabled(False)
+        task = self.offline_update_query = Query(review, self)
+        task.result.connect(display)
+        task.failed.connect(lambda error: QMessageBox.warning(self, 'Atualização por mídia removível', error))
+        task.finished.connect(lambda: self.offline_update_button.setEnabled(True))
+        task.finished.connect(task.deleteLater)
+        task.start()
+
+    def edit_conditions(self, data):
+        from desktop_jobs import Command
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Condições para atualizar')
+        dialog.setMinimumWidth(480)
+        body = QVBoxLayout(dialog)
+        reasons = data['reasons']
+        body.addWidget(plain('Atualização adiada nas condições atuais.\n' + '\n'.join(reasons) if reasons else
+                             'As condições configuradas permitem atualizar neste momento.'))
+        policy = data['policy']
+        form = QFormLayout()
+        body.addLayout(form)
+        ac = QCheckBox('Exigir alimentação externa quando há bateria')
+        ac.setChecked(policy['ac_required'])
+        form.addRow(ac)
+        metered = QCheckBox('Adiar em conexão tarifada ou com custo desconhecido')
+        metered.setChecked(policy['avoid_metered'])
+        form.addRow(metered)
+        battery = QSpinBox()
+        space = QSpinBox()
+        for field, limit, key, unit in ((battery, 100, 'minimum_battery', '%'),
+                                         (space, 2048, 'minimum_free_gib', ' GiB')):
+            field.setRange(0, limit)
+            field.setSpecialValueText('Sem mínimo')
+            field.setSuffix(unit)
+            field.setValue(policy[key])
+        form.addRow('Carga mínima da bateria', battery)
+        form.addRow('Espaço livre mínimo no sistema e no cache APT', space)
+        body.addWidget(plain('A Loja confere antes de baixar uma atualização do sistema. O APT também confere '
+                             'antes de substituir os pacotes instalados.'))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        body.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        argv = ['/usr/bin/pkexec', '/usr/lib/linuxbr-system/snapshot_service.py', 'set-conditions',
+                '--minimum-battery', str(battery.value()), '--minimum-free-gib', str(space.value())]
+        if ac.isChecked():
+            argv.append('--require-ac')
+        if metered.isChecked():
+            argv.append('--avoid-metered')
+        Command('Salvar condições para atualizar', argv, self, success_message='Condições salvas para este computador.')
 
     def review_wave(self):
         from desktop_jobs import Command
@@ -266,8 +478,10 @@ class RecoveryPage(QWidget):
                             'antes de reinstalar. Uma cópia de arquivos não é uma imagem completa do sistema.'))
         self.button(body,'Abrir Este computador',['dolphin','linuxbr:/'])
         self.button(body,'Consultar discos e partições',['partitionmanager'])
+        self.button(body, 'Imagens de disco e ensaio em VM…', ['linuxbr-disk-images'])
         self.button(body,'Abrir guia de recuperação',['linuxbr-welcome','--topic','Recuperação e ajuda'])
         self.diagnostic_button = self.button(body,'Gerar diagnóstico…',callback=self.export_report)
+        self.button(body, 'Exportar componentes instalados (SBOM)…', callback=self.export_components)
         self.restart_button = self.button(body, 'Analisar reinício anterior…', callback=self.analyze_restart)
         self.timeline_button = self.button(body, 'Consultar linha do tempo…', callback=self.show_timeline)
         self.button(body, 'Reparar preferências da área de trabalho…', callback=self.show_profile_repair)
@@ -283,29 +497,9 @@ class RecoveryPage(QWidget):
         body.addStretch()
 
     def prepare_recovery_media(self):
-        from desktop_jobs import Command
-        from recovery_media import destinations
+        from recovery_media_page import RecoveryMedia
 
-        try:
-            drives = {f'{mount} · {device}': mount for mount, device in destinations()}
-        except (OSError, ValueError):
-            drives = {}
-        if not drives:
-            QMessageBox.information(self, 'Preparar mídia de recuperação',
-                                    'Conecte um pendrive com Ventoy já instalado e abra a partição principal dele.')
-            return
-        drive, ok = QInputDialog.getItem(self, 'Preparar mídia de recuperação',
-                                         'Pendrive de destino', list(drives), editable=False)
-        if not ok:
-            return
-        image, _ = QFileDialog.getOpenFileName(self, 'Escolher ISO do Linux BR', str(Path.home()), 'Imagem ISO (*.iso)')
-        if not image:
-            return
-        digest, ok = QInputDialog.getText(self, 'Conferir imagem',
-                                          'SHA-256 publicado para esta ISO no lançamento do Linux BR')
-        if ok:
-            Command('Preparar mídia de recuperação', ['/usr/bin/python3',
-                    '/usr/lib/linuxbr-system/recovery_media.py', image, digest.strip(), drives[drive]], self)
+        RecoveryMedia(self).exec()
 
     def show_profile_repair(self):
         from desktop_jobs import Command
@@ -415,6 +609,15 @@ class RecoveryPage(QWidget):
     def browse_copy(self):
         folder = QFileDialog.getExistingDirectory(self,'Escolher pasta da cópia simples',str(Path.home()))
         if folder: launch(self,['dolphin',folder])
+
+    def export_components(self):
+        from desktop_jobs import Command
+
+        path, _ = QFileDialog.getSaveFileName(self, 'Exportar componentes instalados',
+                                              str(Path.home() / 'linuxbr-componentes.cdx.json'), 'Arquivos JSON (*.json)')
+        if path:
+            Command('Exportar componentes instalados', ['/usr/bin/python3',
+                    '/usr/lib/linuxbr-boot/software_components.py', path, '--replace-confirmed'], self)
 
     def export_report(self, request_id=None, request_details=None):
         process = QProcess(self)

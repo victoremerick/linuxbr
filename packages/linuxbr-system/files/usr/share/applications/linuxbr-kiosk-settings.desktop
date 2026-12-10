@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Modo quiosque
+Comment=Configurar um aplicativo em tela cheia para atendimento
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/kiosk_settings.py
+Icon=preferences-desktop
+Terminal=false
+Categories=Settings;System;Security;
+Keywords=quiosque;kiosk;atendimento;portal;organização;terminais;

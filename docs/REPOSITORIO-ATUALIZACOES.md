@@ -24,6 +24,23 @@ Confira a impressão digital por um canal confiável antes de instalar a chave p
 
 Os pacotes antigos não são removidos automaticamente. O Dolphin customizado exige a versão correspondente de seus componentes; publique o conjunto completo produzido pelo build. Antes de liberar, teste uma atualização da instalação anterior e o login após reiniciar, mantendo uma cópia recuperável dos arquivos pessoais.
 
+## Transição da chave de assinatura
+
+1. No painel de ondas, abra **Transição da chave do repositório APT**, confira as duas impressões digitais e informe a expiração da chave anterior.
+2. Em uma máquina com as chaves OpenPGP, prepare o artefato de distribuição assinado pela chave anterior. A opção **Transição de chave pública APT** nas Configurações ou no console mostra as identidades e a validade antes de instalar as duas chaves.
+3. Distribua primeiro ao piloto. Quando o painel confirmar a presença da chave nova no piloto, avance para o grupo geral e repita. O painel usa inventários com até 24 horas para decidir se a etapa pode avançar.
+4. Depois que todos os dispositivos ativos estiverem preparados, exporte somente as duas chaves públicas em um chaveiro binário e reinscreva a publicação usando a chave nova. A operação preserva os índices e mantém as duas chaves no arquivo público durante a transição.
+5. Prepare o artefato de retirada assinado pela chave nova. Depois que os clientes confirmarem a retirada da anterior, publique um chaveiro contendo somente a chave atual.
+
+```sh
+python3 scripts/make-apt-key-transition.py prepare --old IMPRESSAO_ANTERIOR --new IMPRESSAO_NOVA --output distribuir.gpg
+gpg --export IMPRESSAO_ANTERIOR IMPRESSAO_NOVA > chaveiro-transicao.gpg
+python3 scripts/repository-maintenance.py renew-metadata --publication PASTA_PUBLICA --keyring chaveiro-transicao.gpg --fingerprint IMPRESSAO_NOVA --previous-fingerprint IMPRESSAO_ANTERIOR
+python3 scripts/make-apt-key-transition.py retire --old IMPRESSAO_ANTERIOR --new IMPRESSAO_NOVA --output retirar.gpg
+gpg --export IMPRESSAO_NOVA > chaveiro-atual.gpg
+python3 scripts/repository-maintenance.py retire-public-key --publication PASTA_PUBLICA --keyring chaveiro-atual.gpg --fingerprint IMPRESSAO_NOVA --previous-fingerprint IMPRESSAO_ANTERIOR
+```
+
 ## Evidências automatizadas
 
 `python3 tests/repository-integration.py CAMINHO_DOS_DEBS` cria um repositório temporário, verifica InRelease com gpgv, executa apt-get update com fontes, listas e cache isolados e confirma a rejeição de índices modificados. Não altera /etc/apt nem as fontes do computador.

@@ -52,6 +52,30 @@ def scan_storage():
     return storage_model(json.loads(result.stdout))
 
 
+def disk_identities():
+    result = subprocess.run(
+        ['/usr/bin/lsblk', '--bytes', '--json', '--list', '--output',
+         'PATH,TYPE,MAJ:MIN,DISK-SEQ,SIZE,LOG-SEC,SERIAL,WWN'],
+        stdout=subprocess.PIPE, text=True, check=True, timeout=5,
+    )
+    drives = ('disk', 'mpath', 'raid0', 'raid1', 'raid4', 'raid5', 'raid6', 'raid10')
+    inventory = []
+    for row in json.loads(result.stdout)['blockdevices']:
+        if row.get('type') not in drives:
+            continue
+        size = int(row['size'] or 0)
+        if size <= 0:
+            continue
+        path, number = row['path'], row['maj:min']
+        sequence, sector = int(row.get('disk-seq') or 0), int(row['log-sec'] or 0)
+        serial, wwn = (str(row.get(key) or '').strip() for key in ('serial', 'wwn'))
+        if not path.startswith('/dev/') or not number or sector <= 0 or not (sequence or serial or wwn):
+            raise ValueError('Não foi possível identificar com segurança um dos discos.')
+        inventory.append(dict(path=path, number=number, sequence=sequence, size=size,
+                              logical_sector=sector, serial=serial, wwn=wwn))
+    return sorted(inventory, key=lambda row: row['path'])
+
+
 def extent(row):
     return dict(
         path=row['path'], filesystem=row.get('fstype') or '',
@@ -118,6 +142,12 @@ def play_test_sound():
 
 
 def main():
+    if sys.argv[1:] == ['disk-identities']:
+        try:
+            print(json.dumps(disk_identities(), ensure_ascii=False))
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            return 1
+        return 0
     if sys.argv[1:] == ['tone']:
         try:
             return play_test_sound()

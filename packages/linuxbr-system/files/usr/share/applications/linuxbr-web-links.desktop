@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Links dos aplicativos web do Linux BR
+Comment=Abre endereços selecionados em aplicativos web instalados
+Exec=/usr/bin/linuxbr-webapps --route-link %u
+Icon=internet-web-browser
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/http;x-scheme-handler/https;

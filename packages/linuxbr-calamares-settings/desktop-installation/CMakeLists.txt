@@ -6,11 +6,10 @@ find_library(CALAMARES_CORE NAMES calamares PATHS "${CALAMARES_LIBDIR}" NO_DEFAU
 find_library(CALAMARES_UI NAMES calamaresui PATHS "${CALAMARES_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
 
 add_library(calamares_viewmodule_linuxbr_installation MODULE Installation.cpp Preflight.cpp)
-set_target_properties(calamares_viewmodule_linuxbr_installation PROPERTIES
-    AUTOMOC ON
-    BUILD_WITH_INSTALL_RPATH ON
-    INSTALL_RPATH ""
-)
-target_compile_features(calamares_viewmodule_linuxbr_installation PRIVATE cxx_std_17)
-target_include_directories(calamares_viewmodule_linuxbr_installation PRIVATE "${CALAMARES_HEADERS}")
-target_link_libraries(calamares_viewmodule_linuxbr_installation PRIVATE Qt6::Widgets "${CALAMARES_UI}" "${CALAMARES_CORE}")
+add_library(calamares_viewmodule_linuxbr_recovery_key MODULE RecoveryKey.cpp)
+foreach(module IN ITEMS calamares_viewmodule_linuxbr_installation calamares_viewmodule_linuxbr_recovery_key)
+    set_target_properties(${module} PROPERTIES AUTOMOC ON BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "")
+    target_compile_features(${module} PRIVATE cxx_std_17)
+    target_include_directories(${module} PRIVATE "${CALAMARES_HEADERS}")
+    target_link_libraries(${module} PRIVATE Qt6::Widgets "${CALAMARES_UI}" "${CALAMARES_CORE}")
+endforeach()

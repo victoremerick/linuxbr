@@ -157,6 +157,78 @@ class Profile(unittest.TestCase):
 
 
 class Media(unittest.TestCase):
+    def test_signed_image_checks_mismatch_and_ui_before_opening_media(self):
+        memory = '/dev/shm' if Path('/dev/shm').is_dir() else None
+        with tempfile.TemporaryDirectory(dir=memory) as folder:
+            temp = Path(folder)
+            env = dict(os.environ, GNUPGHOME=folder)
+            uid = 'Publicação de ensaio <releases@example.test>'
+            def gpg(*arguments):
+                return subprocess.run(['/usr/bin/gpg', '--batch', *arguments], check=True,
+                                      env=env, capture_output=True, timeout=20).stdout
+            gpg('--passphrase', '', '--quick-gen-key', uid, 'ed25519', 'sign', '1d')
+            self.addCleanup(subprocess.run, ['/usr/bin/gpgconf', '--homedir', folder, '--kill', 'gpg-agent'],
+                            capture_output=True, timeout=10)
+            fingerprint = next(line.split(':')[9] for line in gpg('--with-colons', '--list-keys').decode().splitlines()
+                               if line.startswith('fpr:'))
+            key = temp / 'release.gpg'
+            key.write_bytes(gpg('--export', fingerprint))
+            image = temp / 'linuxbr-vm-server-1.2.0-alpha1.iso'
+            descriptor = bytearray(2048)
+            descriptor[:7] = b'\x01CD001\x01'
+            descriptor[40:72] = b'LINUXBR_VM_SERVER_1_2_0_ALPHA1'.ljust(32)
+            descriptor[574:702] = b'Linux BR VM Server'.ljust(128)
+            payload = bytes(16 * 2048) + descriptor
+            image.write_bytes(payload)
+            manifest = temp / 'ORIGINAL-SHA256SUMS'
+            checksum = hashlib.sha256(payload).hexdigest()
+            signed = f'{checksum}  {image.name}\n'
+            manifest.write_text(signed)
+            signature = temp / 'ORIGINAL-SHA256SUMS.sig'
+            gpg('--digest-algo', 'SHA256', '--output', str(signature), '--detach-sign', str(manifest))
+            verified = media.verify_image(image, manifest, signature, key, fingerprint)
+            self.assertEqual((verified['edition'], verified['version'], verified['signer']),
+                             ('VM Server', '1.2.0-alpha1', fingerprint))
+            with patch.object(media, 'RELEASE_KEY', key):
+                self.assertEqual(media.verify_image(image, manifest, signature), verified)
+            with self.assertRaisesRegex(ValueError, 'impressão digital diferente'):
+                media.verify_image(image, manifest, signature, key, '0' * 40)
+            manifest.write_text(signed.replace(checksum, 'a' * 64))
+            with self.assertRaisesRegex(ValueError, 'assinatura'):
+                media.verify_image(image, manifest, signature, key, fingerprint)
+            manifest.write_text(signed)
+            image.write_bytes(payload + b'alterado')
+            with self.assertRaisesRegex(ValueError, 'não corresponde ao manifesto'):
+                media.verify_image(image, manifest, signature, key, fingerprint)
+            image.write_bytes(payload)
+
+            from PyQt6.QtTest import QTest
+            from PyQt6.QtWidgets import QApplication
+            from recovery_media_page import RecoveryMedia
+            os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+            app = QApplication.instance() or QApplication([])
+            dialog = RecoveryMedia()
+            for name, path in (('image', image), ('manifest', manifest), ('signature', signature), ('key', key)):
+                with patch('recovery_media_page.QFileDialog.getOpenFileName', return_value=(str(path), '')):
+                    dialog.choose(name, '')
+            dialog.fingerprint.setText(fingerprint)
+            self.assertFalse(dialog.prepare_button.isEnabled())
+            dialog.show()
+            dialog.verify_button.click()
+            for _ in range(400):
+                if dialog.job is None:
+                    break
+                QTest.qWait(20)
+            self.assertTrue(dialog.prepare_button.isEnabled(), dialog.status.text())
+            self.assertIn('VM Server 1.2.0-alpha1', dialog.status.text())
+            output = os.environ.get('LINUXBR_ISO_EVIDENCE')
+            if output:
+                self.assertTrue(dialog.grab().save(str(Path(output) / 'iso-verificada.png')))
+            dialog.fingerprint.setText('0' * 40)
+            self.assertFalse(dialog.prepare_button.isEnabled())
+            dialog.close()
+            app.processEvents()
+
     def test_destination_and_checksum(self):
         with tempfile.TemporaryDirectory() as folder:
             temp = Path(folder)

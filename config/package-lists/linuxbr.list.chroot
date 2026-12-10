@@ -107,6 +107,10 @@ python3-libvirt
 libvirt-daemon-system
 libvirt-clients
 qemu-system-x86
+qemu-system-gui
+gddrescue
+fdisk
+xorriso
 qemu-system-modules-spice
 qemu-utils
 virtinst

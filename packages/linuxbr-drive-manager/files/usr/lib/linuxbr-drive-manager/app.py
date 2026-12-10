@@ -244,6 +244,8 @@ class Window(QMainWindow):
         if (self.selected() or {}).get('url'):
             menu.addAction(self.buttons['Reconectar'])
             menu.addAction(self.buttons['Senhas de rede'])
+            offline = menu.addAction(QIcon.fromTheme('folder-sync'), 'Cópia para leitura offline…')
+            offline.triggered.connect(self.offline_selected)
         menu.addSeparator()
         for action in self.partition_actions.values(): menu.addAction(action)
         menu.exec(self.table.viewport().mapToGlobal(position))
@@ -311,6 +313,11 @@ class Window(QMainWindow):
         command = wallet_command()
         if not command or not QProcess.startDetached(command, [])[0]:
             self.error('Não foi possível abrir o Cofre de senhas do KDE. Confira a instalação de kwalletmanager.')
+
+    def offline_selected(self):
+        url = (self.selected() or {}).get('url')
+        if url and not QProcess.startDetached('/usr/bin/linuxbr-smb-offline', ['--pasta', url])[0]:
+            self.error('Não foi possível abrir a lista de pastas offline.')
 
     def operate(self, operation):
         row = self.selected()

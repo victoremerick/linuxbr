@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Rascunhos
+Comment=Fixe notas na área de trabalho e encontre texto já escrito
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_productivity.py notes
+Icon=accessories-text-editor
+Categories=Utility;
+Keywords=nota;rascunho;lembrete;post-it;
+Terminal=false
+StartupNotify=true

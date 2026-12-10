@@ -9,16 +9,21 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import uuid
 
-from update_waves import authorize
+from update_waves import authorize, trusted_file
 
 CONFIG = Path('/etc/timeshift/timeshift.json')
 POLICY = Path('/etc/linuxbr/recovery-policy.json')
+UPDATE_CONDITIONS = Path('/etc/linuxbr/update-conditions.json')
+POWER_SUPPLY = Path('/sys/class/power_supply')
+CONDITION_DEFAULTS = {'ac_required': False, 'avoid_metered': False,
+                      'minimum_battery': 0, 'minimum_free_gib': 0}
 STATE = Path('/var/lib/linuxbr/recovery')
 LIVE = Path('/run/live/medium')
 RUNTIME = Path('/run/linuxbr-recovery')
@@ -49,6 +54,137 @@ def read_json(path, strict=False):
         if strict:
             raise ValueError('Revise o arquivo de configuração e suas permissões: ' + str(path))
         return {}
+
+
+def validate_conditions(value):
+    if not isinstance(value, dict) or not value.keys() <= CONDITION_DEFAULTS.keys():
+        raise ValueError('A política de condições para atualizar é inválida.')
+    policy = {**CONDITION_DEFAULTS, **value}
+    for key, maximum in (('minimum_battery', 100), ('minimum_free_gib', 2048)):
+        if type(policy[key]) is not int or not 0 <= policy[key] <= maximum:
+            raise ValueError('Os limites de bateria ou espaço estão fora da faixa.')
+    if any(type(policy[key]) is not bool for key in ('ac_required', 'avoid_metered')):
+        raise ValueError('As condições de alimentação e rede devem ser ativadas ou desativadas.')
+    return policy
+
+
+def read_update_conditions():
+    try:
+        raw = trusted_file(UPDATE_CONDITIONS)
+    except FileNotFoundError:
+        return CONDITION_DEFAULTS.copy()
+    return validate_conditions(json.loads(raw))
+
+
+def write_update_conditions(value):
+    policy = validate_conditions(value)
+    directory = UPDATE_CONDITIONS.parent
+    directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError('A pasta da política precisa estar protegida pela administração.')
+    fd, filename = tempfile.mkstemp(dir=directory, prefix='.update-conditions-')
+    temporary = Path(filename)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            os.fchmod(output.fileno(), 0o644)
+            json.dump(policy, output)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(UPDATE_CONDITIONS)
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def power_conditions(base=POWER_SUPPLY):
+    def read(path):
+        try:
+            return path.read_text(encoding='ascii').strip()
+        except (OSError, UnicodeError):
+            return ''
+
+    levels, states, adapters = [], [], []
+    for supply in base.iterdir():
+        if read(supply / 'scope') == 'Device':
+            continue
+        kind = read(supply / 'type')
+        if kind == 'Battery' and read(supply / 'present') != '0':
+            value = read(supply / 'capacity')
+            levels.append(int(value) if re.fullmatch(r'[0-9]{1,3}', value) and int(value) <= 100 else None)
+            states.append(read(supply / 'status'))
+        elif kind in ('Mains', 'USB', 'USB_C', 'USB_PD', 'USB_PD_DRP', 'Wireless'):
+            online = read(supply / 'online')
+            if online in ('0', '1'):
+                adapters.append(online == '1')
+    charge = min(levels) if levels and all(level is not None for level in levels) else None
+    if any(adapters) or 'Charging' in states:
+        connected = True
+    elif adapters or 'Discharging' in states:
+        connected = False
+    else:
+        connected = None
+    return {'battery_present': bool(levels), 'battery': charge, 'ac': connected}
+
+
+def network_conditions():
+    def number(property_name):
+        service = 'org.freedesktop.NetworkManager'
+        try:
+            result = subprocess.check_output(['/usr/bin/busctl', '--system', '--timeout=3s', 'get-property',
+                                              service, '/org/freedesktop/NetworkManager', service, property_name],
+                                             text=True, timeout=4, stderr=subprocess.DEVNULL)
+            return int(result.removeprefix('u ').strip()) if result.startswith('u ') else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    metered = number('Metered')
+    if metered in (1, 3):
+        return 'metered'
+    if metered in (2, 4):
+        return 'unmetered'
+    return 'offline' if number('State') in (10, 20) else 'unknown'
+
+
+def condition_status(policy=None):
+    policy = read_update_conditions() if policy is None else policy
+    reasons = []
+    try:
+        power = power_conditions()
+    except OSError:
+        power = {'battery_present': None, 'battery': None, 'ac': None}
+    if power['battery_present'] is not False:
+        if policy['ac_required'] and power['ac'] is not True:
+            reasons.append('Conecte a alimentação externa.')
+        threshold = policy['minimum_battery']
+        if threshold and (power['battery'] is None or power['battery'] < threshold):
+            reasons.append(f'Confirme carga de pelo menos {threshold}% na bateria.')
+    network = network_conditions() if policy['avoid_metered'] else None
+    if network in ('metered', 'unknown'):
+        reasons.append('Use uma conexão confirmada como não tarifada.' if network == 'unknown' else
+                       'A conexão atual é tarifada.')
+    disks = {}
+    for path in ('/', '/var/cache/apt'):
+        try:
+            disks[path] = shutil.disk_usage(path).free
+        except OSError:
+            disks[path] = None
+        goal = policy['minimum_free_gib']
+        if goal and (disks[path] is None or disks[path] < goal * 1024 ** 3):
+            reasons.append(f'Confirme pelo menos {goal} GiB livres em {path}.')
+    return {'policy': policy, 'power': power, 'network': network, 'disks': disks, 'reasons': reasons}
+
+
+def require_update_conditions(policy=None):
+    policy = read_update_conditions() if policy is None else policy
+    if any(policy.values()):
+        reasons = condition_status(policy)['reasons']
+        if reasons:
+            raise ValueError('Atualização adiada. ' + ' '.join(reasons))
 
 
 def configuration():
@@ -190,6 +326,18 @@ def archive_targets(lines):
     return list(targets.values())
 
 
+def replaces_installed_package(targets):
+    if not targets:
+        return False
+    names = [f"{item['package']}:{item['architecture']}" if item['architecture'] != 'all' else item['package']
+             for item in targets]
+    installed = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}\\n', '--', *names],
+                               capture_output=True, text=True, timeout=20, check=False)
+    if installed.returncode > 1 or installed.returncode < 0:
+        raise ValueError('Não foi possível conferir os pacotes instalados.')
+    return 'installed' in installed.stdout.splitlines()
+
+
 @contextmanager
 def snapshot_lock():
     """Create a root-owned runtime directory only when a snapshot is needed."""
@@ -250,6 +398,11 @@ def before_upgrade(lines):
     if LIVE.exists() or Path('/.live-build').exists():
         return 0
     lines = list(lines)
+    conditions = read_update_conditions()
+    if any(conditions.values()):
+        archives = [line for line in lines if line.strip().startswith('/') and line.strip().endswith('.deb')]
+        if replaces_installed_package(archive_targets(archives)):
+            require_update_conditions(conditions)
     revision = authorize(lines)
     if revision is not None and revision in held_revisions():
         raise ValueError('A revisão '+revision+' está suspensa neste computador.')
@@ -329,15 +482,31 @@ def create_snapshot(packages, revision=None, targets=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['status', 'apt', 'release-hold'])
+    parser.add_argument('action', choices=['status', 'apt', 'release-hold', 'conditions', 'set-conditions'])
     parser.add_argument('--revision')
+    parser.add_argument('--require-ac', action='store_true')
+    parser.add_argument('--avoid-metered', action='store_true')
+    parser.add_argument('--minimum-battery', type=int, default=0)
+    parser.add_argument('--minimum-free-gib', type=int, default=0)
     args = parser.parse_args()
     if args.action == 'status':
         print(json.dumps(status(), ensure_ascii=False)); return 0
+    if args.action == 'conditions':
+        try:
+            print(json.dumps(condition_status(), ensure_ascii=False))
+            return 0
+        except (OSError, ValueError) as error:
+            parser.exit(1, str(error) + '\n')
     if os.geteuid() != 0:
         parser.exit(1, 'A operação APT exige autenticação administrativa.\n')
     os.environ['PATH'] = SYSTEM_PATH
     try:
+        if args.action == 'set-conditions':
+            if LIVE.exists():
+                raise ValueError('A política de atualização exige o sistema instalado.')
+            write_update_conditions({'ac_required': args.require_ac, 'avoid_metered': args.avoid_metered,
+                                     'minimum_battery': args.minimum_battery, 'minimum_free_gib': args.minimum_free_gib})
+            return 0
         if args.action == 'release-hold':
             if LIVE.exists() or not args.revision or not REVISION.fullmatch(args.revision):
                 raise ValueError('Informe uma revisão válida a partir do sistema instalado.')

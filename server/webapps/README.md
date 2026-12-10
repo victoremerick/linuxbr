@@ -5,6 +5,9 @@ Servidor PHP/MySQL com painel Angular. Os perfis, cookies e contas permanecem no
 A página inicial apresenta o sistema. A loja pública fica em `/loja/`, a
 wiki em `/wiki/` e a administração em `/admin/`. Copie o painel compilado para a loja e a administração,
 publicando também `public/index.html`, `public/assets` e `public/applications.json`.
+Publique `public/catalogo-ampliado.php`, `public/catalogo-ampliado.json.gz` e
+`public/conditions.json` para oferecer a pesquisa ampliada e os históricos de condições
+na Loja. O primeiro lê o índice público local e dispensa credenciais de banco.
 Rode `node bin/build-public-wiki.mjs` e publique `public/wiki/` para servir
 as mesmas páginas e capturas incluídas no pacote do Desktop.
 Preserve o ponto de entrada privado de `api.php` já configurado na hospedagem.
@@ -32,7 +35,10 @@ No compartilhado com `public_html` fixo, mantenha a árvore privada fora dele. U
 
 - Abra `admin/`, entre e cadastre os aplicativos como rascunho. Use favicon do fornecedor e imagens HTTPS autorizadas.
 - Revise URL, categoria, descrição, disponibilidade no Linux, notas da revisão e resultado da verificação. A verificação de disponibilidade não comprova propriedade do domínio ou segurança do aplicativo.
-- Salve o estado publicado e use a ação de publicação do catálogo. Cada publicação recebe revisão crescente, emissão e validade de sete dias.
+- Salve as fichas aprovadas e abra **Revisar publicação**. Confira adições, alterações e remoções e publique o lote revisado. Cada publicação recebe revisão crescente, emissão e validade de sete dias. Alterações realizadas durante a revisão exigem uma prévia atualizada.
+- Na mesma tela é possível reativar o conteúdo da última revisão assinada distinta. A reativação cria uma publicação assinada com número maior e preserva as edições pendentes para uma futura revisão.
+- Em **Sugestões**, abra a evidência das correções de nome, licença ou link. Registre a decisão com um motivo. A edição da ficha e a publicação continuam disponíveis separadamente.
+- A renovação feita pelo cron mantém o conteúdo ativo e recalcula a validade do envelope assinado.
 - Execute `php bin/maintain.php` a cada hora pelo cron da hospedagem. Cada chamada verifica até três sites e renova publicações com mais de 24 horas. Não exige processo residente.
 - Faça backup do banco, configuração e chave privada em armazenamento protegido. A perda da chave exige revisão explícita de confiança em cada cliente.
 - Monitore falhas de cron e expiração. O cliente permite consultar a cópia offline expirada, mas impede aplicar suas alterações.

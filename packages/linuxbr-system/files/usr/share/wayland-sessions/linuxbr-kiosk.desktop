@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Linux BR Quiosque
+Comment=Aplicativo único para terminais de atendimento
+Exec=/usr/lib/linuxbr-system/kiosk_policy.py session
+TryExec=/usr/bin/cage
+Type=Application
+DesktopNames=LinuxBRKiosk

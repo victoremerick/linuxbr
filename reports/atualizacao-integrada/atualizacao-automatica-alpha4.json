@@ -1,0 +1,30 @@
+{
+  "edition": "linuxbr-desktop-edition",
+  "installed": "1.2.0~alpha4",
+  "target": "1.2.0~alpha4",
+  "status": "completed",
+  "packages": [
+    "linuxbr-boot-theme=1.2.0~alpha4",
+    "linuxbr-boot-tools=1.2.0~alpha4",
+    "linuxbr-branding=1.2.0~alpha4",
+    "linuxbr-calamares-settings=1.2.0~alpha4",
+    "linuxbr-desktop-edition=1.2.0~alpha4",
+    "linuxbr-desktop=1.2.0~alpha4",
+    "linuxbr-device-manager=1.2.0~alpha4",
+    "linuxbr-drive-manager=1.2.0~alpha4",
+    "linuxbr-file-properties=1.2.0~alpha4",
+    "linuxbr-release=1.2.0~alpha4",
+    "linuxbr-sddm-theme=1.2.0~alpha4",
+    "linuxbr-system=1.2.0~alpha4"
+  ],
+  "recovery": {
+    "type": "btrfs",
+    "device": "/dev/nvme0n1p3",
+    "subvolume": "linuxbr-recovery/before-1.2.0_alpha4-20261210T223534",
+    "root_subvolume": "/@"
+  },
+  "network_validation": "passed",
+  "reboot_required": false,
+  "checked_at": "2026-12-10T22:35:55.702273+00:00"
+}
+

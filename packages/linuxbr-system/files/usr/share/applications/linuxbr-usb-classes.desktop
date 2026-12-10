@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Controle de periféricos USB
+Comment=Administrar classes USB e exceções para dispositivos de entrada
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/usb_classes_page.py
+Icon=drive-removable-media-usb
+Terminal=false
+Categories=Settings;System;HardwareSettings;
+Keywords=usb;armazenamento;teclado;braille;firewall;periféricos;

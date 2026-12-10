@@ -1,0 +1,33 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=Duplicates;Integrity;Camera;Space;RepairShortcuts;
+X-KDE-Submenu=Ferramentas do Linux BR
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Protocol=file
+
+[Desktop Action Duplicates]
+Name=Localizar cópias idênticas…
+Icon=edit-find
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py duplicados %f
+
+[Desktop Action Integrity]
+Name=Criar ou conferir manifesto de integridade…
+Icon=security-high
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py integridade %f
+
+[Desktop Action Camera]
+Name=Importar fotos desta pasta…
+Icon=camera-photo
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py camera %f
+
+[Desktop Action Space]
+Name=Mapear espaço em disco…
+Icon=drive-harddisk
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py espaco %f
+
+[Desktop Action RepairShortcuts]
+Name=Reparar atalhos quebrados…
+Icon=emblem-symbolic-link
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py atalhos %f
+

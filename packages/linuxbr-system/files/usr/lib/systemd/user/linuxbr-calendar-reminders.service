@@ -1,0 +1,7 @@
+[Unit]
+Description=Entregar lembretes locais da agenda
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_agenda.py --entregar

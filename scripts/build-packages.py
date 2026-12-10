@@ -47,7 +47,7 @@ def dump(path, data):
 
 
 def optional_metadata(text):
-    optional={'print-manager','bluedevil','krdc','krfb','krdp','python3-libvirt','libvirt-daemon-system','libvirt-clients','qemu-system-x86','qemu-system-modules-spice','qemu-utils','virtinst','virt-viewer','virt-manager','ovmf','swtpm','swtpm-tools','kdenetwork-filesharing','samba'}
+    optional={'print-manager','bluedevil','krdc','krfb','krdp','python3-libvirt','libvirt-daemon-system','libvirt-clients','qemu-system-x86','qemu-system-modules-spice','qemu-utils','virtinst','virt-viewer','virt-manager','ovmf','swtpm','swtpm-tools','xorriso','kdenetwork-filesharing','samba'}
     lines=[];recommended=[]
     for line in text.splitlines():
         if line.startswith('Recommends: '):
@@ -118,6 +118,8 @@ LOGO=linuxbr
     shared=('administration.py','administration_backend.py','services_backend.py','services_dialogs.py',
             'store_sources.py','features_backend.py','features_page.py','network_details.py','network_details_page.py',
             'firewall.py','firewall_backend.py','virtualization.py','virtualization_backend.py','virtualization_preferences.py',
+            'virtualization_operations.py','virtualization_pci.py','virtualization_ovf.py','virtualization_lab.py',
+            'virtualization_filters.py','virtualization_cloud_init.py','virtualization_backup.py','virtualization_maintenance.py',
             'virtualization_disks.py','virtualization_observability.py',
             'virtualization_catalog.py','virtualization_migration_check.py','virtualization_guest_access.py',
             'virtualization_state.py','virtualization_transfer.py','virtualization_replica_job.py','vm_firmware.py',
@@ -125,7 +127,7 @@ LOGO=linuxbr
     for filename in shared:
         destination=server/'usr/lib/linuxbr-server'/filename;destination.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(roots['linuxbr-system']/'usr/lib/linuxbr-system'/filename,destination)
-    control(server,'linuxbr-server',f'linuxbr-branding (= {VERSION}), linuxbr-boot-theme (= {VERSION}), linuxbr-boot-tools (= {VERSION}), python3-pyqt6, python3-dbus, python3-gi, python3-libvirt, python3-cryptography, accountsservice, adduser, passwd, sudo, systemd-timesyncd | time-daemon, network-manager, network-manager-gnome, iproute2, firewalld, partitionmanager, synaptic, rsync, timeshift, breeze-icon-theme, xdg-utils, libvirt-clients, virt-viewer, qemu-utils, python3-virt-firmware, gpg')
+    control(server,'linuxbr-server',f'linuxbr-branding (= {VERSION}), linuxbr-boot-theme (= {VERSION}), linuxbr-boot-tools (= {VERSION}), python3-pyqt6, python3-apt, python3-dbus, python3-gi, python3-libvirt, python3-cryptography, accountsservice, adduser, passwd, sudo, systemd-timesyncd | time-daemon, network-manager, network-manager-gnome, iproute2, firewalld, partitionmanager, synaptic, rsync, timeshift, breeze-icon-theme, xdg-utils, libvirt-clients, virt-viewer, qemu-utils, xorriso, python3-virt-firmware, gpg')
     write(server,'DEBIAN/triggers','interest-noawait /usr/share/OVMF\n')
     write(server,'DEBIAN/postinst','''#!/bin/sh
 set -eu
@@ -184,9 +186,17 @@ remove|purge)
     ;;
 esac
 ''', True)
-    control(roots['linuxbr-system'], 'linuxbr-system', 'chromium, chromium-sandbox, python3, python3-cryptography, libnotify-bin, python3-pyqt6, python3-gi, libglib2.0-bin, linuxbr-drive-manager, linuxbr-device-manager, systemsettings, kinfocenter, partitionmanager, plasma-discover, print-manager, plasma-nm, bluedevil, konsole, accountsservice, python3-dbus, realmd, adcli, sssd-ad, sssd-tools, libnss-sss, libpam-sss, libpam-modules, libpam-runtime, samba-common-bin, packagekit, polkit-kde-agent-1, krdc, krfb, krdp, flatpak, powerdevil, kde-config-screenlocker, kscreen, libkscreen-bin, plasma-pa, kdeconnect, network-manager-openvpn, network-manager-vpnc, network-manager-openconnect, plasma-discover-backend-flatpak, dpkg, libkf6config-bin, firewalld, iproute2, network-manager, pulseaudio-utils, passwd, kcalc, kate, kolourpaint, kup-backup, bup, rsync, timeshift, icoutils, gnome-keyring, libpam-gnome-keyring, gir1.2-secret-1, seahorse')
+    control(roots['linuxbr-system'], 'linuxbr-system', 'chromium, chromium-sandbox, python3, python3-cryptography, libnotify-bin, python3-pyqt6, python3-apt, python3-gi, libglib2.0-bin, linuxbr-drive-manager, linuxbr-device-manager, systemsettings, kinfocenter, partitionmanager, plasma-discover, print-manager, plasma-nm, bluedevil, konsole, accountsservice, python3-dbus, realmd, adcli, sssd-ad, sssd-tools, libnss-sss, libpam-sss, libpam-modules, libpam-runtime, samba-common-bin, packagekit, polkit-kde-agent-1, krdc, krfb, krdp, flatpak, powerdevil, kde-config-screenlocker, kscreen, libkscreen-bin, plasma-pa, kdeconnect, network-manager-openvpn, network-manager-vpnc, network-manager-openconnect, plasma-discover-backend-flatpak, dpkg, libkf6config-bin, firewalld, iproute2, network-manager, pulseaudio-utils, passwd, kcalc, kate, kolourpaint, kup-backup, bup, rsync, timeshift, icoutils, gnome-keyring, libpam-gnome-keyring, gir1.2-secret-1, seahorse')
     system_control = roots['linuxbr-system'] / 'DEBIAN/control'
-    system_control.write_text(system_control.read_text().replace('Depends: ',f'Depends: linuxbr-boot-tools (= {VERSION}), openssh-client, bubblewrap, psmisc, python3-pyqt6.qtmultimedia, x11-xkb-utils, pamtester, sssd-ldap, orca, python3-speechd, speech-dispatcher-espeak-ng, libsdl2-2.0-0, cryptsetup-bin, ',1))
+    recommended = ('python3-pil, libimage-exiftool-perl, python3-pikepdf, ocrmypdf, img2pdf, tesseract-ocr-por, '
+                   'python3-vobject, python3-icalendar, python3-pefile, msitools, osslsigncode, python3-gst-1.0, '
+                   'gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-plugins-base, '
+                   'gstreamer1.0-pulseaudio, switcheroo-control, mangohud, gir1.2-atspi-2.0, upower, '
+                   'ndisc6, systemd-resolved')
+    suggested = 'brltty, python3-brlapi, python3-louis, cage, qt6-wayland, python3-pyqt6.qtwebengine, libpam-u2f, pamu2fcfg, usbguard'
+    system_control.write_text(system_control.read_text().replace('Description: ',
+        f'Recommends: {recommended}\nSuggests: {suggested}\nDescription: ', 1))
+    system_control.write_text(system_control.read_text().replace('Depends: ',f'Depends: linuxbr-boot-tools (= {VERSION}), openssh-client, bubblewrap, psmisc, python3-pyqt6.qtmultimedia, python3-apt, python3-ijson, x11-xkb-utils, pamtester, sssd-ldap, orca, python3-speechd, speech-dispatcher-espeak-ng, libsdl2-2.0-0, cryptsetup-bin, ',1))
     boot=roots['linuxbr-boot-tools']
     firmware=boot/'usr/share/linuxbr/firmware';firmware.parent.mkdir(parents=True,exist_ok=True)
     shutil.move(roots['linuxbr-system']/'usr/share/linuxbr/firmware',firmware)
@@ -218,8 +228,8 @@ esac
     shutil.copy2(plugin,qml/plugin.name);shutil.copy2(boot_native/'qmldir',qml/'qmldir')
     write(boot_native,'debian/control','Source: linuxbr-boot-tools\nSection: utils\nPriority: optional\nMaintainer: Linux BR\n\nPackage: linuxbr-boot-tools\nArchitecture: any\nDescription: Linux BR maintenance integration\n')
     boot_libs=subprocess.check_output(['dpkg-shlibdeps','-O','-e'+str(plugin)],cwd=boot_native,text=True).strip().split('=',1)[1]
-    control(boot,'linuxbr-boot-tools','bash, adduser, passwd, sudo, libpam-systemd, dbus-user-session, systemd-timesyncd | time-daemon, timeshift, rsync, ca-certificates, gpgv, python3, python3-dbus, python3-gi, python3-pyqt6, qt6-translations-l10n, grub-common, grub2-common, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-virtualkeyboard, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtqml-workerscript, qt6-svg-plugins, init-system-helpers, systemd, polkitd, pkexec, xterm, openbox, x11-xserver-utils, sddm, xserver-xorg, polkit-kde-agent-1, network-manager, network-manager-gnome, firewalld, '+boot_libs,
-            extra=f'Breaks: linuxbr-drive-manager (<< {VERSION}), linuxbr-system (<< {VERSION})\nReplaces: linuxbr-drive-manager (<< {VERSION}), linuxbr-system (<< {VERSION})\n',architecture=run('dpkg','--print-architecture'))
+    control(boot,'linuxbr-boot-tools','bash, adduser, passwd, sudo, libpam-systemd, dbus-user-session, systemd-timesyncd | time-daemon, timeshift, rsync, ca-certificates, gpgv, python3, python3-cryptography, python3-dbus, python3-gi, python3-pyqt6, python3-apt, qt6-translations-l10n, grub-common, grub2-common, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-virtualkeyboard, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtqml-workerscript, qt6-svg-plugins, init-system-helpers, systemd, polkitd, pkexec, xterm, openbox, x11-xserver-utils, sddm, xserver-xorg, polkit-kde-agent-1, network-manager, network-manager-gnome, firewalld, '+boot_libs,
+            extra=f'Recommends: efibootmgr, gddrescue, fdisk, acl, nftables\nBreaks: linuxbr-drive-manager (<< {VERSION}), linuxbr-system (<< {VERSION})\nReplaces: linuxbr-drive-manager (<< {VERSION}), linuxbr-system (<< {VERSION})\n',architecture=run('dpkg','--print-architecture'))
     write(boot,'DEBIAN/postinst','''#!/bin/sh
 set -eu
 if [ "$1" = configure ]; then
@@ -283,6 +293,14 @@ if [ "$1" = configure ]; then
         cp --remove-destination "/usr/share/linuxbr/store-replacements/${path##*/}" "$path"
     done
     update-desktop-database /usr/share/applications || true
+systemctl daemon-reload || true
+if [ ! -e /var/lib/linuxbr/resolved-integration-v1 ] && systemctl is-active --quiet NetworkManager.service && systemctl is-active --quiet systemd-resolved.service; then
+  if systemctl reload dbus.service && systemctl restart systemd-resolved.service && nmcli general reload conf,dns-full; then
+    install -d -m 0755 /var/lib/linuxbr
+    touch /var/lib/linuxbr/resolved-integration-v1
+  fi
+fi
+systemctl enable --now linuxbr-release-update.timer || true
     if [ -z "${2:-}" ]; then pam-auth-update --package --enable mkhomedir; fi
 fi
 ''', True)
@@ -299,7 +317,7 @@ remove|purge)
     ;;
 esac
 ''', True)
-    control(roots['linuxbr-device-manager'], 'linuxbr-device-manager', 'python3, python3-pyqt6, pciutils, usbutils, kmod, apt, pkexec, polkitd, polkit-kde-agent-1, nvidia-detect, mokutil')
+    control(roots['linuxbr-device-manager'], 'linuxbr-device-manager', 'python3, python3-pyqt6, python3-apt, pciutils, usbutils, kmod, apt, pkexec, polkitd, polkit-kde-agent-1, nvidia-detect, mokutil')
     properties_native = work / 'properties-native'
     run('cmake', '-S', str(ROOT / 'packages/linuxbr-file-properties/native'), '-B', str(properties_native), '-DCMAKE_BUILD_TYPE=Release')
     run('cmake', '--build', str(properties_native), '-j2')
@@ -311,7 +329,7 @@ esac
     write(properties_native, 'debian/control', 'Source: linuxbr-file-properties\nSection: utils\nPriority: optional\nMaintainer: Linux BR\n\nPackage: linuxbr-file-properties\nArchitecture: any\nDescription: Linux BR file properties\n')
     properties_libraries = subprocess.check_output(['dpkg-shlibdeps', '-O', '-e'+str(properties_plugin.resolve())], cwd=properties_native, text=True).strip().split('=', 1)[1]
     kio_dependencies=', '.join(name+' (>= 6.13.0-6+linuxbr0.9.1)' for name in ('kio6','libkf6kiocore6','libkf6kiogui6','libkf6kiowidgets6','libkf6kiofilewidgets6'))
-    control(properties, 'linuxbr-file-properties', 'python3, python3-pyqt6, acl, msitools, kup-backup, bup, kdenetwork-filesharing, samba, samba-common-bin, firewalld, pkexec, polkitd, '+kio_dependencies+', ' + properties_libraries,
+    control(properties, 'linuxbr-file-properties', 'python3, python3-pyqt6, python3-apt, acl, msitools, kup-backup, bup, kdenetwork-filesharing, samba, samba-common-bin, firewalld, pkexec, polkitd, '+kio_dependencies+', ' + properties_libraries,
             extra=f'Recommends: linuxbr-system (= {VERSION})\nBreaks: linuxbr-system (<< 0.8.0~beta1)\n', architecture=run('dpkg', '--print-architecture'))
     native = work / 'drive-native'
     run('cmake', '-S', str(ROOT / 'packages/linuxbr-drive-manager/native'), '-B', str(native), '-DCMAKE_BUILD_TYPE=Release')
@@ -327,7 +345,7 @@ esac
     shutil.copy2(native / 'kf6/kio/libkio_linuxbr.so', plugin)
     write(native, 'debian/control', 'Source: linuxbr-drives\nSection: utils\nPriority: optional\nMaintainer: Linux BR\n\nPackage: linuxbr-drive-manager\nArchitecture: any\nDescription: Linux BR drives\n')
     libraries = subprocess.check_output(['dpkg-shlibdeps', '-O', '-e'+str(binary.resolve()), '-e'+str(plugin.resolve())], cwd=native, text=True).strip().split('=', 1)[1]
-    control(drive, 'linuxbr-drive-manager', f'linuxbr-boot-tools (= {VERSION}), bash, konsole, kio-fuse, python3, python3-pyqt6, python3-dbus, python3-gi, gir1.2-glib-2.0, udisks2, e2fsprogs, dosfstools, ntfs-3g, exfatprogs, polkit-kde-agent-1, dolphin (>= 4:25.04.3-1+deb13u1+linuxbr3), qt6-svg-plugins, kio-extras, kde-cli-tools, kwalletmanager, linuxbr-branding, ' + libraries,
+    control(drive, 'linuxbr-drive-manager', f'linuxbr-boot-tools (= {VERSION}), bash, konsole, kio-fuse, python3, python3-pyqt6, python3-apt, python3-dbus, python3-gi, gir1.2-glib-2.0, udisks2, e2fsprogs, dosfstools, ntfs-3g, exfatprogs, polkit-kde-agent-1, dolphin (>= 4:25.04.3-1+deb13u1+linuxbr3), qt6-svg-plugins, kio-extras, kde-cli-tools, kwalletmanager, linuxbr-branding, ' + libraries,
             architecture=run('dpkg', '--print-architecture'))
     control(roots['linuxbr-branding'], 'linuxbr-branding')
     # desktop-base owns this file and pins both the Debian logo and version.
@@ -438,9 +456,11 @@ case "$1" in remove|deconfigure) python3 /usr/lib/linuxbr-desktop/plasma-layout.
         data['hide-back-and-next-during-exec'] = True
         data['prompt-install'] = True
         preparation, installation, _ = data['sequence']
-        preparation['show'] = ['welcome', 'linuxbr_installation', 'partition', 'summary']
+        preparation['show'] = ['welcome', 'linuxbr_installation', 'partition', 'linuxbr_recovery_key', 'summary']
         deferred = {'locale', 'keyboard', 'localecfg', 'users', 'networkcfg'}
         installation['exec'] = [module for module in installation['exec'] if module not in deferred]
+        installation['exec'].insert(installation['exec'].index('partition'), 'linuxbr_installation')
+        installation['exec'].insert(installation['exec'].index('partition') + 1, 'linuxbr_recovery_key')
         installation['exec'].insert(installation['exec'].index('umount'), 'linuxbr_initial_setup')
 
         runtime = work / 'calamares-runtime'
@@ -458,6 +478,11 @@ case "$1" in remove|deconfigure) python3 /usr/lib/linuxbr-desktop/plasma-layout.
         shutil.copy2(module_source / 'module.desc', plugin)
         shutil.copy2(module_build / 'libcalamares_viewmodule_linuxbr_installation.so', plugin)
         write(cala, 'usr/lib/linuxbr-installer/preflight.py', (module_source / 'preflight.py').read_text())
+        recovery_key = cala / 'etc/calamares/modules/linuxbr_recovery_key'
+        recovery_key.mkdir()
+        shutil.copy2(module_source / 'recovery-key.desc', recovery_key / 'module.desc')
+        shutil.copy2(module_build / 'libcalamares_viewmodule_linuxbr_recovery_key.so', recovery_key)
+        write(cala, 'usr/lib/linuxbr-installer/recovery_key.py', (module_source / 'recovery_key.py').read_text())
         shutil.copytree(ROOT / 'packages/linuxbr-calamares-settings/initial-setup',
                         cala / 'etc/calamares/modules/linuxbr_initial_setup')
     dump(settings, data)
@@ -511,6 +536,61 @@ case "$1" in remove|deconfigure) python3 /usr/lib/linuxbr-desktop/plasma-layout.
     autostart = cala / 'etc/xdg/autostart/calamares-desktop-icon.desktop'
     autostart.write_text(autostart.read_text() + '\nTryExec=/usr/bin/add-calamares-desktop-icon\n')
     wrapper = cala / 'usr/bin/calamares-install-debian'
+    if media == 'desktop':
+        profile = cala / 'usr/share/linuxbr-installer/linuxbr-separate-home'
+        (profile / 'modules').mkdir(parents=True)
+        (profile / 'settings.conf').symlink_to('../../../../etc/calamares/settings.conf')
+        (profile / 'branding').symlink_to('../../../../etc/calamares/branding', target_is_directory=True)
+        (profile / 'qml').symlink_to('../../calamares/qml', target_is_directory=True)
+        for conf in sorted((cala / 'etc/calamares/modules').glob('*.conf')):
+            if conf.name not in ('partition.conf', 'welcome.conf'):
+                (profile / 'modules' / conf.name).symlink_to('../../../../../etc/calamares/modules/' + conf.name)
+        split_welcome = load(welcome)
+        split_welcome['requirements']['requiredStorage'] = 40
+        dump(profile / 'modules/welcome.conf', split_welcome)
+        dump(profile / 'modules/partition.conf', {
+            'defaultFileSystemType': 'ext4',
+            'requiredStorage': 40,
+            'alwaysShowPartitionLabels': True,
+            'userSwapChoices': ['none', 'file'],
+            'initialSwapChoice': 'file',
+            'partitionLayout': [
+                {'name': 'Linux BR', 'filesystem': 'ext4', 'mountPoint': '/', 'size': '45%', 'minSize': '24G'},
+                {'name': 'Arquivos pessoais', 'filesystem': 'ext4', 'mountPoint': '/home', 'size': '100%', 'minSize': '12G'},
+            ],
+        })
+        script = wrapper.read_text()
+        call = 'pkexec calamares\nxhost -si:localuser:root\n'
+        restore = 'sudo mv /etc/fstab.orig.calamares /etc/fstab'
+        if script.count(call) != 1 or script.count(restore) != 1:
+            raise SystemExit('O lançador do Calamares mudou. Confira a saída para a recuperação.')
+        script = script.replace(call, '''
+profile=shared
+while :; do
+    case "$profile" in
+        separate) pkexec calamares --config /usr/share/linuxbr-installer/linuxbr-separate-home ;;
+        shared) pkexec calamares ;;
+    esac
+    calamares_status=$?
+    case "$calamares_status" in
+        65) [ "$profile" = shared ] || break; profile=separate ;;
+        66) [ "$profile" = separate ] || break; profile=shared ;;
+        *) break ;;
+    esac
+done
+xhost -si:localuser:root
+xhost_status=$?
+''')
+        script = script.replace(restore, restore + ' || exit 1')
+        wrapper.write_text(script.rstrip() + '''
+
+# Installation.cpp uses status 64 to request recovery from the welcome screen.
+if [ "$calamares_status" -eq 64 ]; then
+    [ "$xhost_status" -eq 0 ] && [ "$(id -u)" -ne 0 ] || exit 1
+    exec /usr/bin/linuxbr-recovery-options
+fi
+exit "$calamares_status"
+''')
     wrapper.rename(cala / 'usr/bin/calamares-install-linuxbr')
     desktop = cala / 'usr/share/applications/calamares-install-debian.desktop'
     desktop.unlink()

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/jpeg;image/png;image/tiff;image/webp;application/pdf;
+Actions=Metadata;SearchablePdf;
+X-KDE-Submenu=Ferramentas do Linux BR
+X-KDE-Protocol=file
+
+[Desktop Action Metadata]
+Name=Exportar sem metadados selecionados…
+Icon=document-properties
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py metadados %f
+
+[Desktop Action SearchablePdf]
+Name=Criar PDF pesquisável…
+Icon=application-pdf
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py pdf %F

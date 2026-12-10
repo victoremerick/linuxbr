@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Autorizações temporárias
+Comment=Executar uma operação aprovada pela organização
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/temporary_operations_page.py
+Icon=appointment-soon
+Terminal=false
+Categories=Settings;System;Security;
+Keywords=acesso;autorização;organização;operação;TI;administrador;

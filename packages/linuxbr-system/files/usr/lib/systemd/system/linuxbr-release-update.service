@@ -1,0 +1,13 @@
+[Unit]
+Description=Atualizacao completa do Linux BR
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/apt/sources.list.d/linuxbr-preview.sources
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/linuxbr-system/release_update.py check --automatic
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

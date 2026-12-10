@@ -86,5 +86,16 @@ def target_assessment(target):
                       linuxbr=release, artifact=artifact)
 
 
+def discovery_assessment(item):
+    providers = {'Debian': ('deb', 'https://deb.debian.org/debian'),
+                 'Scoop': ('scoop', 'https://scoop.sh/')}
+    source = providers.get(item.get('discovery_provider'))
+    if source is None:
+        return UNKNOWN
+    manager, origin = source
+    return assessment(records(), manager=manager, target=item['discovery_id'], origin=origin,
+                      linuxbr='', artifact='')
+
+
 if __name__ == '__main__':
     print(target_assessment(json.loads(sys.argv[1])))

@@ -1,0 +1,12 @@
+[Unit]
+Description=Renovar metadados assinados do Linux BR
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=victor
+WorkingDirectory=/home/victor/.config/linuxbr-publisher
+ExecStart=/home/victor/.config/linuxbr-publisher/publish.sh
+TimeoutStartSec=300
+NoNewPrivileges=true

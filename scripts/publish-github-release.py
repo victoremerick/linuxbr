@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,17 @@ REPOSITORY = 'victoremerick/linuxbr'
 def checksum(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def sign_checksums(paths, fingerprint):
+    signatures = []
+    for path in paths:
+        signature = path.with_name(path.name + '.sig')
+        subprocess.run(['gpg', '--batch', '--no-tty', '--local-user', fingerprint,
+                        '--digest-algo', 'SHA256', '--output', str(signature), '--detach-sign', str(path)],
+                       check=True)
+        signatures.append(signature)
+    return signatures
 
 
 def stage_artifact(source, destination, limit=PART_BYTES):
@@ -80,11 +92,14 @@ def main(argv=None):
     parser.add_argument('--artifact', type=Path, action='append', required=True)
     parser.add_argument('--notes', type=Path, required=True)
     parser.add_argument('--acceptance-report', type=Path)
+    parser.add_argument('--signing-fingerprint', help='Impressão digital da chave de publicação já instalada no GnuPG.')
     parser.add_argument('--publish', action='store_true', help='Publicar após concluir todos os uploads; padrão: rascunho.')
     parser.add_argument('--verify-remote', action='store_true',
                         help='Verificar a tag existente e a integridade dos arquivos no rascunho.')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    if args.signing_fingerprint and not re.fullmatch(r'(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})', args.signing_fingerprint):
+        parser.error('Use a impressão digital completa da chave de publicação.')
     root = Path(__file__).resolve().parents[1]
     info = release_info(root)
     if info['channel'] == 'stable':
@@ -102,11 +117,12 @@ def main(argv=None):
         parser.error('Os artefatos devem existir, ser não vazios e ter nomes únicos.')
     if any(not all(c.isalnum() or c in '._-' for c in name) or name.startswith('-') for name in names):
         parser.error('Use nomes de artefato com letras, números, ponto, hífen e sublinhado.')
-    if any(name in ('SHA256SUMS', 'ORIGINAL-SHA256SUMS', 'release-notes.md') for name in names):
+    if any(name in ('SHA256SUMS', 'ORIGINAL-SHA256SUMS', 'SHA256SUMS.sig', 'ORIGINAL-SHA256SUMS.sig',
+                    'release-notes.md') for name in names):
         parser.error('Nome reservado aos metadados da publicação.')
     tag = 'v' + info['version'].replace('~', '-')
     plan = dict(repository=REPOSITORY, tag=tag, channel=info['channel'],
-                draft=not args.publish, artifacts=[dict(name=p.name, bytes=p.stat().st_size,
+                draft=not args.publish, signed_checksums=bool(args.signing_fingerprint), artifacts=[dict(name=p.name, bytes=p.stat().st_size,
                 parts=(p.stat().st_size + PART_BYTES - 1) // PART_BYTES) for p in args.artifact])
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, indent=2));return 0
@@ -135,17 +151,23 @@ def main(argv=None):
         hashes = {path.name: checksum(path) for path in files}
         sums = folder / 'SHA256SUMS';sums.write_text('\n'.join(hashes[p.name] + '  ' + p.name for p in files) + '\n')
         original = folder / 'ORIGINAL-SHA256SUMS';original.write_text('\n'.join(originals) + '\n')
+        metadata = [sums, original]
+        if args.signing_fingerprint:
+            metadata.extend(sign_checksums(metadata, args.signing_fingerprint))
+            notes += ('\n\n### Verificar a ISO no Linux BR\n\nEm Backup e recuperação → Sistema, abra '
+                      '**Preparar mídia de recuperação**. Escolha a ISO completa, `ORIGINAL-SHA256SUMS` e '
+                      '`ORIGINAL-SHA256SUMS.sig`. Confira a impressão digital da chave de publicação por um canal confiável.\n')
         notes_file = folder / 'release-notes.md';notes_file.write_text(notes, encoding='utf-8')
         target = ['--verify-tag'] if existing_tag else ['--target', commit]
         command = ['gh', 'release', 'create', tag, '--repo', REPOSITORY, *target,
                    '--title', 'Linux BR ' + info['display_version'], '--notes-file', str(notes_file), '--draft']
         if info['channel'] != 'stable':command.append('--prerelease')
         subprocess.run(command, cwd=root, check=True)
-        files.extend([sums, original])
+        files.extend(metadata)
         for path in files:
             subprocess.run(['gh', 'release', 'upload', tag, str(path), '--repo', REPOSITORY], cwd=root, check=True)
         if args.verify_remote:
-            hashes.update({path.name: checksum(path) for path in (sums, original)})
+            hashes.update({path.name: checksum(path) for path in metadata})
             verify_draft(root, tag, commit, files, hashes)
         if args.publish:
             subprocess.run(['gh', 'release', 'edit', tag, '--repo', REPOSITORY, '--draft=false'], cwd=root, check=True)

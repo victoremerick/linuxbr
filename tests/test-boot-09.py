@@ -10,6 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'packages/linuxbr-boot
 import boot_policy as policy
 import grub_modes as grub
 import boot_backend as backend
+import firmware_boot as uefi
 
 STANZA="""menuentry 'Linux BR' --id=original {
  insmod ext2
@@ -98,6 +99,56 @@ class BootTests(unittest.TestCase):
             with patch.object(backend,'STATE',Path(temporary)),patch.object(backend.os,'geteuid',return_value=0),patch.object(backend,'state',return_value=dict(available=True,live=False,next='other-system')),patch.object(backend,'run') as run:
                 with self.assertRaises(ValueError):backend.configure(dict(action='once',mode='safe'))
                 run.assert_not_called()
+
+    def test_firmware_windows_order_and_stale_confirmation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            current = ['0004', '0000', '000B']
+            next_boot = '000B'
+            def efibootmgr(_tool, flag, *params):
+                if flag == '--bootorder':
+                    current[:] = params[0].split(',')
+                    return ''
+                self.assertEqual(flag, '--verbose')
+                return (f'BootCurrent: 0004\nBootNext: {next_boot}\nBootOrder: {",".join(current)}\n'
+                        'Boot0004* Linux BR\tHD(1,GPT,001)/File(\\EFI\\linuxbr\\shimx64.efi)\n'
+                        'Boot0000* Windows Boot Manager\tHD(2,GPT,002)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)\n'
+                        'Boot000B* Inicialização pela rede\tPciRoot(0x0)/MAC(123)\n'
+                        'Boot000C Manutenção antiga\tHD(1,GPT,004)/File(\\EFI\\old\\boot.efi)\n')
+            with (patch.object(uefi, 'STATE', scratch/'settings'), patch.object(uefi, 'EFIVARS', scratch),
+                  patch.object(uefi, 'LIVE_MEDIUM', scratch/'no-medium'), patch.object(uefi.os, 'geteuid', return_value=0),
+                  patch.object(uefi, 'run', side_effect=efibootmgr) as command):
+                original = uefi.status()
+                self.assertTrue(original['available'])
+                self.assertEqual([row['id'] for row in original['entries'] if row['windows']], ['0000'])
+                with self.assertRaisesRegex(ValueError, 'entrada de sistema ativa'):
+                    uefi.apply(dict(action='set-default', id='000B', revision=original['revision']))
+                with self.assertRaisesRegex(ValueError, 'mudaram'):
+                    uefi.apply(dict(action='set-default', id='0000', revision='desatualizada'))
+                changed = uefi.apply(dict(action='set-default', id='0000', revision=original['revision']))
+                self.assertEqual(changed['order'], ['0000', '0004', '000B'])
+                self.assertTrue(changed['can_restore'])
+                self.assertEqual(changed['next'], next_boot)
+                restored = uefi.apply(dict(action='restore', revision=changed['revision']))
+                self.assertEqual(restored['order'], original['order'])
+                self.assertFalse(restored['can_restore'])
+                self.assertEqual([call.args[2] for call in command.call_args_list if call.args[1] == '--bootorder'],
+                                 ['0000,0004,000B', '0004,0000,000B'])
+
+    def test_firmware_failed_write_keeps_previous_boot_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            response = 'BootOrder: 0004,0000\nBoot0004* Linux BR\tHD(1)/File(\\EFI\\linuxbr\\grubx64.efi)\n' \
+                       'Boot0000* Windows Boot Manager\tHD(2)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)\n'
+            original = uefi.parse(response)
+            error = RuntimeError('A gravação foi recusada pelo firmware.')
+            with (patch.object(uefi, 'STATE', base), patch.object(uefi, 'LIVE_MEDIUM', base/'no-medium'),
+                  patch.object(uefi.os, 'geteuid', return_value=0),
+                  patch.object(uefi, 'firmware', return_value=original),
+                  patch.object(uefi, 'set_order', side_effect=error)):
+                with self.assertRaisesRegex(RuntimeError, 'recusada'):
+                    uefi.apply(dict(action='set-default', id='0000', revision=original['revision']))
+                self.assertFalse((base/'uefi-previous.json').exists())
 
 
 if __name__=='__main__':unittest.main()

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chave física de entrada
+Comment=Usar uma chave FIDO2 com PIN na tela de entrada
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/fido_login_page.py
+Icon=system-lock-screen
+Terminal=false
+Categories=Settings;System;Security;
+Keywords=login;chave;FIDO2;YubiKey;PIN;senha;conta;

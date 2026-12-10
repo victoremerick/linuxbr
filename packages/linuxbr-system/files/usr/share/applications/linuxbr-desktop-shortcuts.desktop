@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Atalhos globais e mapa de teclas
+Comment=Confira conflitos, ajuste combinações e exporte a lista de atalhos
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_shortcuts.py
+Icon=preferences-desktop-keyboard
+Categories=Settings;DesktopSettings;
+Keywords=teclado;atalhos;teclas;conflitos;mapa;acessibilidade;
+Terminal=false
+StartupNotify=true

@@ -233,10 +233,11 @@ def save_record(identifier, item):
         f'Exec=/usr/bin/linuxbr-webapps --launch {identifier}\n'
         f'Icon={desktop_escape(str(icon))}\nTerminal=false\nCategories=Network;\nNoDisplay=true\n'
         f'StartupWMClass=linuxbr-webapp-{identifier}\nStartupNotify=true\n')
+    from webapps_actions import desktop_actions
     atomic_write(apps_dir()/f'linuxbr-webapp-site-{app_id(item["url"])}.desktop',
         '[Desktop Entry]\nType=Application\n'
         f'Name={desktop_escape(item["name"])}\nExec=/usr/bin/linuxbr-webapps --open-app {identifier}\n'
-        f'Icon={desktop_escape(str(icon))}\nTerminal=false\nCategories=Network;\n')
+        f'Icon={desktop_escape(str(icon))}\nTerminal=false\nCategories=Network;\n'+desktop_actions(item))
     if session_start_enabled(identifier):set_session_start(identifier,True)
 
 def profile_context():
@@ -269,10 +270,13 @@ def rename_session(identifier, name):
 def restore(identifier):
     save_record(identifier, read_record(identifier))
 
-def launch(identifier):
+def launch(identifier, address=None):
     if os.geteuid()==0:
         raise ValueError('Abra aplicativos na sua conta, sem sudo.')
     item=read_record(identifier)
+    if address is not None:
+        from webapps_links import same_origin_start
+        address = same_origin_start(item, address)
     from webapp_icons import request_refresh
     prepare_icon(item)
     request_refresh(item['url'])
@@ -281,7 +285,7 @@ def launch(identifier):
         raise ValueError('Perfil do aplicativo inválido.')
     profile.mkdir(exist_ok=True, mode=0o700)
     return subprocess.Popen(['/usr/bin/chromium', '--user-data-dir='+str(profile),
-        '--app='+item['url'], '--class=linuxbr-webapp-'+identifier,
+        '--app='+(address or item['url']), '--class=linuxbr-webapp-'+identifier,
         '--no-first-run', '--no-default-browser-check'], stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -480,12 +484,27 @@ def save_profile_options(identifier, external_links='profile', session_start=Fal
                  json.dumps({'external_links':external_links},ensure_ascii=False,indent=2)+'\n')
 
 
+def launch_guest(identifier, address=None):
+    if os.geteuid() == 0:
+        raise ValueError('Abra a sessão de convidado na sua conta.')
+    item = read_record(identifier)
+    if not Path('/usr/bin/chromium').is_file():
+        raise ValueError('O Chromium precisa estar instalado para abrir uma sessão de convidado.')
+    command = ['/usr/bin/python3', str(Path(__file__).with_name('webapps_guest.py')), identifier]
+    if address is not None:
+        from webapps_links import same_origin_start
+        command.append(same_origin_start(item, address))
+    return subprocess.Popen(command,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
 def open_profile_settings(identifier, section='site'):
     """Use the existing browser process and profile, including when already open."""
     if os.geteuid()==0:raise ValueError('Abra as preferências na sua conta, sem sudo.')
     item=read_record(identifier)
     origin='https://'+urlsplit(item['url']).netloc
-    if section not in ('downloads','site','notifications','camera','microphone'):
+    if section not in ('downloads','download-history','site','notifications','camera','microphone'):
         raise ValueError('Preferência de navegador inválida.')
     # Chromium on Linux accepts the extension page when joining an open profile.
     # The local page validates the request and opens the native settings tab.
@@ -534,6 +553,9 @@ def default_browser(scheme=None):
     identifier=result.stdout.strip()
     if result.returncode:
         raise ValueError('Escolha um navegador em Aplicativos padrão antes de ativar esta opção.')
+    if identifier == 'linuxbr-web-links.desktop':
+        from webapps_links import fallback
+        identifier = fallback(scheme or 'https')
     _browser_entry(identifier)
     if scheme in ('http','https'):
         try:
@@ -542,7 +564,11 @@ def default_browser(scheme=None):
         except (OSError,subprocess.TimeoutExpired) as exc:raise ValueError('Não foi possível conferir o aplicativo associado a este tipo de link.') from exc
         if handler.returncode or not handler.stdout.strip():
             raise ValueError('Escolha um navegador para links '+scheme.upper()+' em Aplicativos padrão.')
-        _browser_entry(handler.stdout.strip())
+        selected = handler.stdout.strip()
+        if selected == 'linuxbr-web-links.desktop':
+            from webapps_links import fallback
+            return fallback(scheme)
+        _browser_entry(selected)
     return identifier
 
 
@@ -568,7 +594,11 @@ def open_external(identifier, value):
     if profile_options(identifier)['external_links']!='default-browser':
         raise ValueError('Este perfil mantém os links no próprio aplicativo.')
     url=external_url(identifier,value)
-    default_browser(urlsplit(url).scheme)
+    scheme = urlsplit(url).scheme
+    default_browser(scheme)
+    from webapps_links import HANDLER, open_browser, registered
+    if registered(scheme) == HANDLER:
+        return open_browser(url)
     # xdg-open uses the registered default without supplying this dedicated profile.
     # The browser entry is checked above so a webapp handler cannot reopen itself.
     return subprocess.Popen(['xdg-open',url],stdin=subprocess.DEVNULL,

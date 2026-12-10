@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Linux BR</vendor>
+  <action id="org.linuxbr.organization-identity.status">
+    <description>Consultar o certificado de identidade do computador</description>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_identity.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">status</annotate>
+  </action>
+  <action id="org.linuxbr.organization-identity.renew">
+    <description>Ativar ou renovar o certificado de identidade do computador</description>
+    <message>Autentique-se como administrador para confirmar a identidade do computador na organização.</message>
+    <icon_name>dialog-password</icon_name>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/organization_identity.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">renew</annotate>
+  </action>
+</policyconfig>

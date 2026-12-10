@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Linux BR</vendor>
+  <action id="org.linuxbr.usb-classes.status">
+    <description>Consultar dispositivos USB e estado da política local</description>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/usb_classes.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">status</annotate>
+  </action>
+  <action id="org.linuxbr.usb-classes.preview">
+    <description>Conferir uma prévia da política de periféricos</description>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/usb_classes.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">preview</annotate>
+  </action>
+  <action id="org.linuxbr.usb-classes.trial">
+    <description>Testar regras de periféricos USB</description>
+    <message>Autentique-se como administrador para testar a política por 90 segundos.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/usb_classes.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">trial</annotate>
+  </action>
+  <action id="org.linuxbr.usb-classes.confirm">
+    <description>Manter as regras verificadas de periféricos USB</description>
+    <message>Autentique-se como administrador após testar os dispositivos de entrada e acessibilidade.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/usb_classes.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">confirm</annotate>
+  </action>
+  <action id="org.linuxbr.usb-classes.revert">
+    <description>Desfazer agora o teste de regras USB</description>
+    <message>Autentique-se como administrador para restaurar imediatamente a política anterior.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/usb_classes.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">revert</annotate>
+  </action>
+  <action id="org.linuxbr.usb-classes.disable">
+    <description>Desativar a política de classes USB do Linux BR</description>
+    <message>Autentique-se como administrador para voltar à política de USBGuard anterior.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/linuxbr-system/usb_classes.py</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">disable</annotate>
+  </action>
+</policyconfig>

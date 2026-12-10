@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Contraste e prévia de tema
+Comment=Confira texto, foco e seleção antes de aplicar novas cores
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/accessibility_contrast.py
+Icon=preferences-desktop-color
+Categories=Settings;Accessibility;
+Keywords=acessibilidade;cores;contraste;tema;visual;
+Terminal=false
+StartupNotify=true

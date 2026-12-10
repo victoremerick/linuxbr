@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/octet-stream;
+Actions=Integrity;Parts;
+X-KDE-Submenu=Ferramentas do Linux BR
+X-KDE-Protocol=file
+
+[Desktop Action Integrity]
+Name=Criar ou conferir manifesto de integridade…
+Icon=security-high
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py integridade %F
+
+[Desktop Action Parts]
+Name=Dividir ou reunir arquivo…
+Icon=document-send
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/explorer_tools.py partes %F
+

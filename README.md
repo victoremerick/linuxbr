@@ -1,4 +1,4 @@
-# Linux BR 1.1.1 Alpha 1
+# Linux BR 1.2.0 Alpha 1
 
 Distribuição experimental baseada em Debian 13, KDE Plasma 6 e Calamares, com interface em português e uso familiar para quem vem do Windows.
 
@@ -23,9 +23,21 @@ Consulte o [escopo da 0.9](docs/VERSAO-0.9.md), o [guia de Servidor e recuperaç
 - [Instalação e configuração inicial em duas etapas](docs/INSTALACAO-E-CONFIGURACAO-INICIAL.md)
 - [Operação e validação do primeiro login](docs/CONFIGURACAO-INICIAL-OPERACAO.md)
 - [100 propostas adicionais para a próxima versão](docs/PROPOSTAS-PROXIMA-VERSAO.md)
+- [100 novas funcionalidades e expansão da Loja em 10.000 aplicativos](docs/PROPOSTAS-101-200.md)
 - [Pesquisa e catálogo ampliado da Loja](reports/catalogo-loja/README.md)
 
 ## Histórico de versões — notas de lançamento
+
+### 1.2.0 Alpha 1 — 1.2.0~alpha1 — em desenvolvimento
+
+- Instalador em tela cheia e configuração inicial posterior à instalação. O layout guiado pode separar sistema e arquivos pessoais. A instalação criptografada permite conferir uma chave de recuperação.
+- Explorador com ferramentas de arquivos e documentos. O Desktop acrescenta controles por monitor, gravação de tela, atalhos, calendário e opções de acessibilidade.
+- Loja com paginação, pesquisas salvas, revisão editorial e conjuntos offline. O lote adiciona 10.610 produtos distintos e leva o catálogo de laboratório a 37.699 fichas.
+- Programas Windows e jogos ganham inspeção de instaladores, medição de desempenho, cópia de salvamentos e seleção da GPU. Os webapps podem receber links, abrir como convidado e gerenciar downloads por perfil.
+- Rede avançada inclui DNS protegido, VPN dividida, IPv6, conexão de reserva e VLAN. O primeiro uso permite entrar em redes Wi-Fi corporativas.
+- Atualizações e administração incluem lotes offline assinados, rotação de chaves, regras por grupo, identidade do equipamento, isolamento de rede e controles de acesso.
+- O VM Server acrescenta alta disponibilidade pelo Pacemaker, ordem de partida, backups de convidados, regras por interface e limites de E/S por disco.
+- [Implementação, evidências e limites de validação dos itens 101–200](reports/propostas-101-200/README.md)
 
 ### 1.1.1 Alpha 1
 
@@ -571,3 +583,15 @@ Chromium é o navegador inicial para novas contas. A extensão Aplicativos web L
 ## Loja de aplicativos
 
 Catálogo selecionado com busca por nome ou finalidade, filtros por tipo e categoria, integração ao Discover, instalação confirmada de webapps e links oficiais para instaladores Windows. Veja [como usar e ampliar o catálogo](docs/LOJA-DE-APLICATIVOS.md).
+
+## 1.2 Alpha 2 e Alpha 3 - Atualizacoes integradas
+
+A Alpha 2 adiciona o repositorio HTTPS assinado, a atualizacao completa da edicao desktop em uma transacao APT, a recuperacao previa em Btrfs e a verificacao periodica sem reinicio automatico. A Alpha 3 integra a tela principal de Atualizacoes, inclui o controle administrativo de instalacao automatica e preserva o acesso separado as atualizacoes de aplicativos.
+
+Detalhes de operacao e suporte em [Atualizacoes integradas](docs/atualizacoes-integradas.md).
+
+A Alpha 3 tambem integra NetworkManager e systemd-resolved durante a migracao e confere a resolucao de nomes apos futuras atualizacoes.
+
+### 1.2 Alpha 4
+
+A verificacao manual mostra um resultado claro e mantem os detalhes tecnicos recolhidos por padrao. A protecao inclui a verificacao de DNS depois da transacao. A renovacao dos metadados usa um publicador separado do servidor web, sem chave privada na hospedagem.

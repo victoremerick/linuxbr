@@ -107,6 +107,37 @@ class RepositoryMaintenance08(unittest.TestCase):
         with self.assertRaises(ValueError):maintenance.renew_metadata(self.publication,self.keyring,self.fingerprint,force=True)
         self.assertEqual((self.distribution/'InRelease').read_bytes(),before)
 
+    def test_rotates_to_new_signer_bridges_public_download_and_retires_old(self):
+        previous = self.fingerprint
+        index = self.distribution / 'main/binary-amd64/Packages'
+        contents = index.read_bytes()
+        name = 'APT Rotation QA <apt-rotation@example.invalid>'
+        command('gpg', '--batch', '--pinentry-mode', 'loopback', '--passphrase', '', '--quick-generate-key',
+                name, 'ed25519', 'sign', '4d', env=self.env)
+        listing = command('gpg', '--batch', '--with-colons', '--fingerprint', name, env=self.env).decode()
+        current = next(line.split(':')[9] for line in listing.splitlines() if line.startswith('fpr:'))
+        transition = self.directory / 'transition.gpg'
+        transition.write_bytes(command('gpg', '--batch', '--export', previous, current, env=self.env))
+        next_only = self.directory / 'next-only.gpg'
+        next_only.write_bytes(command('gpg', '--batch', '--export', current, env=self.env))
+        public = self.publication / 'linuxbr-archive-keyring.gpg'
+        before = public.read_bytes()
+        with patch.dict(os.environ, self.env):
+            with self.assertRaises(ValueError):
+                maintenance.renew_metadata(self.publication, self.keyring, current, previous_fingerprint=previous)
+            with self.assertRaises(ValueError):
+                maintenance.retire_public_key(self.publication, next_only, current, previous)
+            self.assertEqual(public.read_bytes(), before)
+            rotated = maintenance.renew_metadata(self.publication, transition, current, previous_fingerprint=previous)
+            self.assertEqual(rotated['status'], 'rotated')
+            self.assertEqual(maintenance.check_publication(self.publication)['fingerprints'], [current])
+            self.assertEqual(maintenance.public_keyring_identities(public), {previous, current})
+            self.assertEqual(index.read_bytes(), contents)
+            retired = maintenance.retire_public_key(self.publication, next_only, current, previous)
+            self.assertEqual(retired['status'], 'retired')
+            self.assertEqual(maintenance.public_keyring_identities(public), {current})
+            self.assertEqual(maintenance.check_publication(self.publication)['fingerprints'], [current])
+
     def test_metadata_restores_previous_directory_after_verification_failure(self):
         before={str(p.relative_to(self.distribution)):p.read_bytes() for p in self.distribution.rglob('*') if p.is_file()}
         actual=maintenance.check_publication;calls=0

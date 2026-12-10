@@ -1,16 +1,19 @@
 """Verify Restic indexes, sample repository data and recover one test file."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from credentials import inspect_store, libraries
 from network_backup import absolute_path, command, password_input, repository
@@ -18,6 +21,8 @@ from network_backup import absolute_path, command, password_input, repository
 TIMER = 'linuxbr-backup-validation.timer'
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'linuxbr' / 'backup-validation.json'
 RESULT = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'linuxbr' / 'backup-validation.json'
+GOALS = CONFIG.with_name('backup-objectives.json')
+RECOVERY_FIELDS = ('recovered_at', 'snapshot_id', 'snapshot_time', 'restore_seconds')
 
 
 def load(path):
@@ -71,27 +76,91 @@ def secret(repo, value=None, clear=False):
         deadline.cancel()
 
 
+def preserve_recovery(result, previous):
+    if (previous.get('repository') == result['repository'] and
+            previous.get('host', result['host']) == result['host'] and
+            previous.get('source', result['source']) == result['source']):
+        result.update({key: previous[key] for key in RECOVERY_FIELDS if key in previous})
+
+
+def observed_date(value):
+    if not isinstance(value, str) or len(value) > 50:
+        raise ValueError('Data de backup inválida.')
+    instant = datetime.fromisoformat(value)
+    if instant.tzinfo is None:
+        raise ValueError('Data de backup sem fuso horário.')
+    return instant
+
+
 def validate(repo, source, password, run=subprocess.run):
-    attempts = [('index_and_sample', ('check', '--read-data-subset=50M'), 1200),
-                ('file', ('dump', 'latest', absolute_path(source)), 300)]
-    result = {'repository': repo, 'checked_at': datetime.now(timezone.utc).isoformat(),
+    source = absolute_path(source)
+    host = socket.gethostname()
+    result = {'repository': repo, 'host': host, 'source': source,
+              'checked_at': datetime.now(timezone.utc).isoformat(),
               'index_and_sample': False, 'file': False}
-    for name, args, timeout in attempts:
-        try:
-            successful = run(command(repo, *args), input=password, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, timeout=timeout, check=False).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            successful = False
-        result[name] = successful
-        if not successful:
-            break
-    if result['file']:
-        result['recovered_at'] = datetime.now(timezone.utc).isoformat()
-    else:
-        past = load(RESULT)
-        if past.get('repository') == repo:
-            result['recovered_at'] = past.get('recovered_at')
+    preserve_recovery(result, load(RESULT))
+    options = dict(input=password, stderr=subprocess.DEVNULL, check=False)
+    try:
+        checked = run(command(repo, 'check', '--read-data-subset=50M'),
+                      stdout=subprocess.DEVNULL, timeout=1200, **options)
+        result['index_and_sample'] = checked.returncode == 0
+        if not result['index_and_sample']:
+            return result
+        listed = run(command(repo, 'snapshots', '--json', '--host', host, '--latest', '1'),
+                     stdout=subprocess.PIPE, timeout=120, **options)
+        if listed.returncode or len(listed.stdout) > 65536:
+            return result
+        snapshots = json.loads(listed.stdout)
+        if not isinstance(snapshots, list):
+            return result
+        path = PurePosixPath(source)
+        candidates = []
+        for snapshot in snapshots:
+            if (not isinstance(snapshot, dict) or snapshot.get('hostname') != host or
+                    not isinstance(snapshot.get('id'), str) or not re.fullmatch(r'[0-9a-f]{64}', snapshot['id']) or
+                    not isinstance(snapshot.get('paths'), list)):
+                continue
+            if any(isinstance(root, str) and PurePosixPath(root).is_absolute() and path.is_relative_to(root)
+                   for root in snapshot['paths']):
+                candidates.append((observed_date(snapshot['time']), snapshot['id']))
+        if not candidates:
+            return result
+        snapshot_time, snapshot_id = max(candidates)
+        started = time.monotonic()
+        recovered = run(command(repo, 'dump', snapshot_id, source),
+                        stdout=subprocess.DEVNULL, timeout=300, **options)
+        if recovered.returncode == 0:
+            result.update(file=True, recovered_at=datetime.now(timezone.utc).isoformat(),
+                          snapshot_id=snapshot_id, snapshot_time=snapshot_time.isoformat(),
+                          restore_seconds=round(time.monotonic() - started, 3))
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        pass
     return result
+
+
+def goals(data):
+    valid = {}
+    for key, maximum in (('rpo_hours', 8760), ('rto_minutes', 10080)):
+        value = data.get(key)
+        if type(value) is int and 1 <= value <= maximum:
+            valid[key] = value
+    return valid
+
+
+def progress_to_goals(result, expected, now):
+    status = {}
+    if result.get('host') != socket.gethostname():
+        return status
+    try:
+        age = now - observed_date(result['snapshot_time'])
+        if 'rpo_hours' in expected and age >= timedelta(0):
+            status['rpo'] = age <= timedelta(hours=expected['rpo_hours'])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    seconds = result.get('restore_seconds')
+    if 'rto_minutes' in expected and type(seconds) in (float, int) and 0 <= seconds < float('inf'):
+        status['rto'] = seconds <= expected['rto_minutes'] * 60
+    return status
 
 
 def timer(*options):
@@ -137,10 +206,10 @@ def main():
             try:
                 password = secret(repo)
             except Exception:
-                previous = load(RESULT)
-                write(RESULT, {'repository': repo, 'checked_at': datetime.now(timezone.utc).isoformat(),
-                               'credential_unavailable': True,
-                               'recovered_at': previous.get('recovered_at') if previous.get('repository') == repo else None})
+                result = {'repository': repo, 'host': socket.gethostname(), 'source': source,
+                          'checked_at': datetime.now(timezone.utc).isoformat(), 'credential_unavailable': True}
+                preserve_recovery(result, load(RESULT))
+                write(RESULT, result)
                 raise RuntimeError('A senha do backup está indisponível no cofre de credenciais.') from None
         else:
             repo = repository(args.host, args.user, args.port, args.directory)
@@ -168,7 +237,7 @@ def main():
             raise RuntimeError('A verificação dos índices e da amostra falhou. Confira a conexão e o repositório.')
         print('Índices e amostra do repositório verificados.')
         if not result['file']:
-            raise RuntimeError('O arquivo de teste não pôde ser recuperado da cópia mais recente.')
+            raise RuntimeError('O arquivo de teste não pôde ser recuperado da cópia mais recente deste computador.')
         print('Arquivo de teste recuperado e conferido sem gravar sobre os originais.')
         return 0
     except (OSError, subprocess.SubprocessError, RuntimeError, TypeError, ValueError, KeyError) as error:

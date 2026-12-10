@@ -3,16 +3,121 @@
 import argparse
 from datetime import datetime
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
 IMAGE = re.compile(r'linuxbr[-a-zA-Z0-9_.~+]{0,140}\.iso', re.I)
 SHA256 = re.compile(r'[a-fA-F0-9]{64}')
+RELEASE_IMAGE = re.compile(r'linuxbr-(?:(vm-server)-)?(\d+\.\d+\.\d+(?:[~-](?:alpha|beta|rc)[1-9]\d*)?)\.iso', re.I)
+RELEASE_KEY = Path('/usr/share/keyrings/linuxbr-release-keyring.gpg')
+FINGERPRINT = re.compile(r'[a-fA-F0-9]{40}|[a-fA-F0-9]{64}')
+ISO_DESCRIPTOR_SIZE = 2048
+
+
+def open_regular(path):
+    source = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 'rb')
+    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+        source.close()
+        raise ValueError('Selecione um arquivo regular.')
+    return source
+
+
+def read_bounded(path, limit):
+    with open_regular(path) as source:
+        data = source.read(limit + 1)
+    if not data or len(data) > limit:
+        raise ValueError('Um arquivo de verificação está vazio ou excede o tamanho esperado.')
+    return data
+
+
+def verify_signature(manifest, signature, key, fingerprint):
+    direct_trust = key is None
+    if direct_trust:
+        if not RELEASE_KEY.is_file():
+            raise ValueError('A chave oficial não está instalada. Selecione uma chave pública e confira sua impressão digital por um canal confiável.')
+        key = RELEASE_KEY
+    elif not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint):
+        raise ValueError('Informe a impressão digital completa da chave de publicação.')
+    with tempfile.TemporaryDirectory(prefix='linuxbr-verificacao-') as home:
+        folder = Path(home)
+        signed = folder / 'SHA256SUMS'
+        detached = folder / 'SHA256SUMS.sig'
+        public = folder / 'release-key'
+        signed.write_bytes(manifest)
+        detached.write_bytes(read_bounded(signature, 64 * 1024))
+        public.write_bytes(read_bounded(key, 2 * 1024 * 1024))
+        gpg = ['/usr/bin/gpg', '--no-options', '--batch', '--homedir', home, '--no-auto-key-retrieve']
+        imported = subprocess.run(gpg + ['--import', str(public)], capture_output=True, timeout=15)
+        if imported.returncode:
+            raise ValueError('Não foi possível carregar a chave pública de publicação.')
+        verified = subprocess.run(gpg + ['--status-fd', '1', '--verify', str(detached), str(signed)],
+                                  capture_output=True, timeout=15, text=True, encoding='utf-8', errors='replace')
+    invalid = {'BADSIG', 'EXPSIG', 'EXPKEYSIG', 'REVKEYSIG', 'ERRSIG', 'NO_PUBKEY', 'NODATA', 'KEYEXPIRED', 'SIGEXPIRED'}
+    approved = set()
+    for line in verified.stdout.splitlines():
+        tokens = line.split()
+        if len(tokens) >= 2 and tokens[0] == '[GNUPG:]':
+            if tokens[1] in invalid:
+                raise ValueError('A assinatura é inválida, desconhecida, vencida ou revogada.')
+            if tokens[1] == 'VALIDSIG' and len(tokens) >= 11:
+                signer = tokens[-1] if len(tokens) == 12 else tokens[2]
+                if FINGERPRINT.fullmatch(signer) and tokens[9] in ('8', '9', '10', '11', '12', '14'):
+                    approved.add(signer.upper())
+    if verified.returncode or len(approved) != 1:
+        raise ValueError('O manifesto precisa ter uma assinatura válida feita por uma chave conhecida.')
+    signer, = approved
+    if not direct_trust and not hmac.compare_digest(signer, fingerprint.upper()):
+        raise ValueError('A chave que assinou o manifesto tem uma impressão digital diferente da informada.')
+    return signer
+
+
+def release_metadata(source, name):
+    named = RELEASE_IMAGE.fullmatch(name)
+    if not named:
+        raise ValueError('Selecione a ISO completa com o nome publicado para a versão.')
+    edition, version = named.groups()
+    label = 'LINUXBR_VM_SERVER' if edition else 'LINUXBR'
+    expected_label = (label + '_' + version).upper().translate(str.maketrans('.~-', '___'))[:32]
+    source.seek(16 * ISO_DESCRIPTOR_SIZE)
+    for _ in range(64):
+        descriptor = source.read(ISO_DESCRIPTOR_SIZE)
+        if len(descriptor) != ISO_DESCRIPTOR_SIZE or descriptor[1:7] != b'CD001\x01' or descriptor[0] == 255:
+            break
+        if descriptor[0] == 1:
+            volume = descriptor[40:72].rstrip(b' \0')
+            application = descriptor[574:702].rstrip(b' \0')
+            application_expected = b'Linux BR VM Server' if edition else b'Linux BR Live'
+            if volume != expected_label.encode('ascii') or application != application_expected:
+                raise ValueError('A identificação interna da ISO não corresponde à edição ou à versão do arquivo.')
+            return ('VM Server' if edition else 'Desktop'), version.lower().replace('~', '-')
+    raise ValueError('Não foi possível ler a identificação da imagem ISO 9660.')
+
+
+def verify_image(image, manifest, signature, key=None, fingerprint=None):
+    sums = read_bounded(manifest, 1024 * 1024)
+    signer = verify_signature(sums, signature, key, fingerprint)
+    try:
+        rows = [match[1].lower() for line in sums.decode('utf-8').splitlines()
+                if (match := re.fullmatch(r'([a-fA-F0-9]{64}) [ *](.+)', line)) and match[2] == image.name]
+    except UnicodeError:
+        raise ValueError('O manifesto assinado tem um formato inválido.') from None
+    if len(rows) != 1:
+        raise ValueError('O manifesto não identifica unicamente a ISO completa. Em lançamentos divididos, use ORIGINAL-SHA256SUMS.')
+    expected, = rows
+    with open_regular(image) as source:
+        edition, version = release_metadata(source, image.name)
+        source.seek(0)
+        observed = hashlib.file_digest(source, 'sha256').hexdigest()
+    if not hmac.compare_digest(expected, observed):
+        raise ValueError('O SHA-256 da imagem não corresponde ao manifesto assinado.')
+    return dict(image=str(image), edition=edition, version=version, sha256=observed, signer=signer)
 
 
 def ventoy_volumes(disks):
@@ -58,7 +163,7 @@ def prepare(image, expected, drive):
         raise ValueError('Escolha a partição principal montada de um pendrive Ventoy disponível para boot.')
     expected = expected.lower()
     release = edition_release()
-    with image.open('rb') as source:
+    with open_regular(image) as source:
         source.seek(16 * 2048 + 1)
         if source.read(5) != b'CD001':
             raise ValueError('O arquivo selecionado não é uma imagem ISO 9660.')

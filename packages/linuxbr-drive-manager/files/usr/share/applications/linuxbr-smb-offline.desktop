@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pastas de rede offline
+Comment=Guarde cópias de pastas SMB para leitura quando estiver desconectado
+Exec=/usr/bin/linuxbr-smb-offline
+Icon=folder-sync
+Terminal=false
+Categories=System;FileTools;
+Keywords=SMB;rede;offline;compartilhamento;

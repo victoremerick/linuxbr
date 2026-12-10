@@ -5,7 +5,7 @@ Este serviço fica na infraestrutura da organização, na rede interna ou por VP
 ## Preparar o servidor
 
 1. Instale Python 3, Gunicorn, GnuPG e um proxy HTTPS. Crie a conta de serviço `linuxbr-waves` e a pasta privada `/var/lib/linuxbr-waves`, com modo `0700` e propriedade dessa conta.
-2. Coloque `waves_server.py`, `panel.html`, `panel.js` e `panel.css` em `/opt/linuxbr-waves`. Mantenha o código sob propriedade administrativa e sem escrita pela conta de serviço.
+2. Coloque `waves_server.py`, `temporary_grants.py`, `device_identity.py`, `quarantine_policy.py`, `panel.html`, `panel.js` e `panel.css` em `/opt/linuxbr-waves`. Mantenha o código sob propriedade administrativa e sem escrita pela conta de serviço.
 3. Crie uma chave de assinatura dedicada em `/var/lib/linuxbr-waves/gnupg`, sob a conta de serviço. Configure uma forma não interativa de assinatura e confira a impressão digital com a equipe de TI. A chave privada fica no servidor.
 4. Sob a conta de serviço, inicialize o banco e cadastre operadores e dispositivos. Guarde o token individual mostrado por cada comando em um cofre. O banco mantém o hash do token.
 
@@ -105,6 +105,30 @@ Em **Preparar para trabalho ou escola**, **Conferir divergências** mostra os va
 Para encerrar o cadastro, a TI usa **Encaminhar retirada** e um administrador local confirma em **Retirar da organização**. O cliente restaura os controles registrados, recebe o comprovante do servidor e apaga a credencial local das ondas. O painel registra a confirmação. Vínculos de autenticação com diretórios externos usam os controles próprios da conta.
 
 O histórico do painel exporta por intervalo em arquivo OpenPGP. Confira a assinatura antes de abrir os dados com `gpgv --keyring /caminho/chaveiro-organizacao.gpg --output auditoria.json linuxbr-auditoria.gpg`.
+
+## Autorizações temporárias
+
+A página **Autorizações temporárias** no Linux BR mostra o computador, o nome da conta e o UID. No painel, um operador com papel `admin` abre **Autorizar operação** nesse dispositivo e informa esses dados, o motivo, a operação e o prazo de até 60 minutos. A pessoa escolhe e confirma uma autorização disponível na sessão da conta correspondente.
+
+O catálogo permite atualizar os índices APT ou enviar o inventário à organização. Cada autorização pode ser usada uma vez. O painel registra a emissão, o consumo, o resultado e uma revogação efetuada antes do uso. O recibo local fica no diário `linuxbr-temporary-operation`.
+
+## Certificado de identidade do equipamento
+
+O serviço usa `python3-cryptography` para emitir certificados Ed25519 por uma CA dedicada. Crie os arquivos `issuer.pem` e `issuer.key` em uma pasta privada acessível pela conta do serviço. O certificado da CA precisa declarar `CA:TRUE` e permissão para assinar certificados. Use o modo `0600` na chave privada e configure `LINUXBR_DEVICE_CA` com o caminho da pasta. Preserve o par da CA nos backups do serviço.
+
+No cliente cadastrado, um administrador abre **Contas → Identidade do equipamento → Ativar identidade**. O cliente gera a chave privada local, verifica o certificado em uma resposta OpenPGP da organização e comprova sua posse. Após a ativação, o servidor exige essa prova em cada solicitação autenticada do dispositivo. Se houver um proxy HTTPS, preserve os cabeçalhos `X-LinuxBR-Certificate`, `X-LinuxBR-Time`, `X-LinuxBR-Nonce` e `X-LinuxBR-Proof` e mantenha a verificação de certificado HTTPS em funcionamento.
+
+Os certificados de equipamento duram 30 dias. O inventário periódico tenta renovar durante os dez dias anteriores ao vencimento. A página local e o painel exibem a validade e o identificador do certificado. A renovação guarda a chave anterior até o servidor confirmar a nova. Conserve pelo menos 30 dias restantes de validade no emissor para continuar emitindo certificados de 30 dias.
+
+Para recuperar um certificado perdido ou vencido, execute `python3 waves_server.py --database /var/lib/linuxbr-waves/waves.sqlite reset-device-identity EQUIPAMENTO` no servidor. Entregue a nova credencial pelo canal administrativo da organização. No equipamento, atualize o token de cadastro com modo `0600`, execute como root `/usr/lib/linuxbr-system/organization_identity.py reset-after-rekey` e ative de novo pela página local. O servidor revoga a credencial, o certificado e as autorizações temporárias pendentes anteriores.
+
+## Isolamento de rede
+
+Cadastre o dispositivo, instale o componente nftables e abra **Rede e Internet → Isolamento de rede**. Um administrador local escolhe um IP estável do endereço de gestão cadastrado. O cliente valida o HTTPS com o nome original e confirma o alcance pelo IP. O timer consulta a fila de pedidos a cada minuto.
+
+O operador `admin` seleciona **Solicitar isolamento** no painel e informa o motivo e o prazo de 5 a 240 minutos. O dispositivo aplica uma tabela nftables própria e confirma o acesso de gestão autenticado pelas novas regras. Uma falha na confirmação desfaz a aplicação. Durante o isolamento, a rede de aplicações fica restrita ao processo administrativo que usa a gestão HTTPS. O sistema mantém tráfego local, a configuração básica de rede e as mensagens de controle necessárias a esse canal. Sessões remotas e redes de convidados podem sofrer interrupção.
+
+Use **Liberar rede** no painel ou **Liberar rede agora** no equipamento. O console administrativo local também aceita `sudo /usr/lib/linuxbr-system/organization_quarantine.py local-release`. A expiração remove as regras locais mesmo sem contato com o serviço. Ao desativar o isolamento administrado, o Linux BR encerra a política local e remove a reserva do IP.
 
 ## Validação
 

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Digitalizar frente e verso
+Comment=Digitalize, revise e reúna páginas em um PDF
+Exec=/usr/bin/linuxbr-scan-duplex
+Icon=scanner
+Terminal=false
+Categories=Office;Scanning;
+Keywords=scanner;digitalização;duplex;PDF;frente e verso;

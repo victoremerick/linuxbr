@@ -1,0 +1,10 @@
+[Unit]
+Description=Manter o repositorio Linux BR atualizado
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=12h
+RandomizedDelaySec=30sec
+
+[Install]
+WantedBy=timers.target

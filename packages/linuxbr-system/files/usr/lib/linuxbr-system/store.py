@@ -92,16 +92,17 @@ class Window(QMainWindow):
         self.icon_timer=QTimer(self);self.icon_timer.setInterval(2000)
         self.icon_timer.timeout.connect(self.refresh_icons);self.icon_timer.start()
 
-    def refresh(self):
-        previous = self.selected()
+    def refresh(self, *_, matches=None, previous=None, scroll=None):
+        if matches is None:
+            previous = self.selected()
+            entries = backend.installed_entries(self.entries) if self.view.currentData() == 'installed' else self.entries
+            matches = backend.search(entries, self.query.text(), self.kind.currentData(), self.category.currentData())
         self.results.clear()
-        entries=backend.installed_entries(self.entries) if self.view.currentData()=='installed' else self.entries
-        matches = backend.search(entries, self.query.text(), self.kind.currentData(), self.category.currentData())
         selected = 0
         for index, entry in enumerate(matches):
             item = QListWidgetItem(entry['name'] + '\n' + backend.KINDS[entry['kind']] + ' · ' + entry['category'])
             item.setData(Qt.ItemDataRole.UserRole, entry); self.results.addItem(item)
-            if entry['kind']=='web':
+            if entry['kind']=='web' and not entry.get('missing_wish'):
                 from webapp_icons import request_refresh
                 item.setIcon(QIcon(str(web.icon_path(entry))));request_refresh(entry['url'])
             else:
@@ -112,11 +113,14 @@ class Window(QMainWindow):
         self.count.setText(f'{len(matches)} aplicativos locais. Para a lista completa de pacotes Linux, use Gerenciar pacotes Linux.' if self.view.currentData()=='installed' else f'{len(matches)} resultados no catálogo selecionado. O Discover consulta outras opções nas fontes configuradas.')
         if matches: self.results.setCurrentRow(selected)
         else: self.select()
+        if scroll is not None:
+            self.results.doItemsLayout()
+            self.results.verticalScrollBar().setValue(scroll)
 
     def refresh_icons(self):
         for index in range(self.results.count()):
             item=self.results.item(index);entry=item.data(Qt.ItemDataRole.UserRole)
-            if entry['kind']=='web':item.setIcon(QIcon(str(web.icon_path(entry))))
+            if entry['kind']=='web' and not entry.get('missing_wish'):item.setIcon(QIcon(str(web.icon_path(entry))))
 
     def selected(self):
         item = self.results.currentItem()
@@ -132,7 +136,8 @@ class Window(QMainWindow):
         self.manage_windows.setVisible(bool(item and item.get('program_id')))
         self.compatibility.setVisible(bool(item and item['kind']=='windows'))
         self.remove_button.setVisible(bool(item and (item.get('profile_id') or item.get('program_id'))))
-        self.new_session.setVisible(bool(item and item['kind'] == 'web' and web.status(item)['installed']))
+        web_installed = bool(item and item['kind'] == 'web' and not item.get('missing_wish') and web.status(item)['installed'])
+        self.new_session.setVisible(web_installed)
         if not item:
             self.heading.setText('Nenhum resultado'); self.description.setText('Tente outro termo ou pesquise mais no Discover.')
             self.note.clear(); self.source.clear(); self.metadata.clear(); return
@@ -147,7 +152,7 @@ class Window(QMainWindow):
             (('type','Tipo'),('origin','Origem da instalação'),('version','Versão'),('size','Tamanho'))))
         self.website.setVisible(not bool(item.get('desktop_id')))
         label = {'linux': 'Instalar aplicativo…', 'web': 'Instalar aplicativo web…', 'windows': 'Baixar instalador no site oficial'}[item['kind']]
-        if item['kind'] == 'web' and web.status(item)['installed']: label = 'Abrir aplicativo web'
+        if web_installed: label = 'Abrir aplicativo web'
         elif local_command: label = 'Abrir aplicativo'
         if item.get('profile_id'):label='Abrir este perfil'
         elif item.get('program_id'):label='Abrir programa Windows'

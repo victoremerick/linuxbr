@@ -6,9 +6,9 @@ import threading
 
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
     QInputDialog, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView)
+    QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView)
 from migration_backend import Cancelled, prepare, save_report, transfer
 from visual_style import BUTTONS
 from keyboard_controls import SettingsButton
@@ -74,8 +74,8 @@ class MigrationWindow(QMainWindow):
         row.addWidget(self.policy, 1)
         preview_label = QLabel('&Prévia da cópia')
         body.addWidget(preview_label)
-        self.preview = QTableWidget(0, 4)
-        self.preview.setHorizontalHeaderLabels(['Pasta no destino', 'Arquivos', 'Tamanho', 'Nomes em conflito'])
+        self.preview = QTableWidget(0, 5)
+        self.preview.setHorizontalHeaderLabels(['Pasta no destino', 'Disponíveis', 'Tamanho', 'Nomes em conflito', 'Só on-line'])
         preview_label.setBuddy(self.preview)
         self.preview.setAccessibleName('Prévia da cópia')
         self.preview.verticalHeader().hide()
@@ -84,6 +84,7 @@ class MigrationWindow(QMainWindow):
         self.preview.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
         self.preview.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.ResizeToContents)
         self.preview.horizontalHeader().setSectionResizeMode(3,QHeaderView.ResizeMode.ResizeToContents)
+        self.preview.horizontalHeader().setSectionResizeMode(4,QHeaderView.ResizeMode.ResizeToContents)
         body.addWidget(self.preview)
         self.status = QLabel(self.INITIAL_STATUS)
         self.status.setTextFormat(Qt.TextFormat.PlainText); self.status.setWordWrap(True); body.addWidget(self.status)
@@ -97,23 +98,34 @@ class MigrationWindow(QMainWindow):
         self.start.setEnabled(False); self.start.clicked.connect(self.start_copy); row.addWidget(self.start)
         self.stop = SettingsButton('Cancelar operação'); self.stop.setIcon(QIcon.fromTheme('process-stop'))
         self.stop.setEnabled(False); self.stop.clicked.connect(self.cancel); row.addWidget(self.stop)
+        self.cloud = SettingsButton('Ver arquivos on-line…')
+        self.cloud.setIcon(QIcon.fromTheme('folder-cloud'))
+        self.cloud.clicked.connect(self.show_cloud_items)
+        row.addWidget(self.cloud)
         self.bookmarks = SettingsButton('Preparar favoritos do navegador…')
         self.bookmarks.setIcon(QIcon.fromTheme('bookmarks'))
         self.bookmarks.clicked.connect(self.prepare_bookmarks)
         self.alternatives = SettingsButton('Encontrar alternativas para programas…')
         self.alternatives.setIcon(QIcon.fromTheme('system-software-install'))
         self.alternatives.clicked.connect(self.suggest_programs)
+        self.associations = SettingsButton('Migrar programas padrão…')
+        self.associations.setIcon(QIcon.fromTheme('preferences-desktop-filetype-association'))
+        self.associations.clicked.connect(self.prepare_associations)
+        self.collections = SettingsButton('Importar contatos e calendários…')
+        self.collections.setIcon(QIcon.fromTheme('x-office-calendar'))
+        self.collections.clicked.connect(self.prepare_collections)
         if not restore:
-            extras = QHBoxLayout()
-            extras.addWidget(self.bookmarks)
-            extras.addWidget(self.alternatives)
-            extras.addStretch()
+            extras = QGridLayout()
+            for index, control in enumerate((self.bookmarks, self.alternatives, self.associations, self.collections)):
+                extras.addWidget(control, index // 2, index % 2)
             body.addLayout(extras)
         else:
             self.bookmarks.hide()
             self.alternatives.hide()
+            self.associations.hide()
+            self.collections.hide()
         for control in (self.add, self.remove, self.pick, self.scan, self.start, self.stop,
-                        self.bookmarks, self.alternatives):
+                        self.bookmarks, self.alternatives, self.associations, self.collections, self.cloud):
             control.setAutoDefault(False)
         self.sources.currentRowChanged.connect(self.update_actions)
         self.update_actions()
@@ -130,6 +142,8 @@ class MigrationWindow(QMainWindow):
         self.remove.setEnabled(idle and self.sources.currentRow() >= 0)
         self.scan.setEnabled(idle and self.sources.count() > 0 and bool(self.destination.text().strip()))
         self.start.setEnabled(idle and bool(self.plan and self.plan['enough_space']))
+        self.cloud.setVisible(bool(self.plan and self.plan.get('cloud_only')))
+        self.cloud.setEnabled(idle)
 
     def add_source(self):
         folder = QFileDialog.getExistingDirectory(self, 'Escolher pasta de origem', str(Path.home()))
@@ -146,6 +160,29 @@ class MigrationWindow(QMainWindow):
     def choose_destination(self):
         folder = QFileDialog.getExistingDirectory(self, 'Escolher destino da cópia', self.destination.text())
         if folder: self.destination.setText(folder)
+
+    def prepare_associations(self):
+        source, _ = QFileDialog.getOpenFileName(self, 'Escolher associações exportadas pelo DISM', '', 'Associações XML (*.xml)')
+        if not source:
+            return
+        from migration_associations_page import AssociationReview
+
+        try:
+            AssociationReview(source, self).exec()
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, 'Migrar programas padrão', str(error))
+
+    def prepare_collections(self):
+        source, _ = QFileDialog.getOpenFileName(self, 'Escolher contatos ou calendário', '',
+                                                'Contatos e calendários (*.vcf *.ics)')
+        if not source:
+            return
+        from migration_collections_page import CollectionReview
+
+        try:
+            CollectionReview(source, self).exec()
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, 'Importar contatos e calendários', str(error))
 
     def prepare_bookmarks(self):
         from migration_bookmarks import browser_file, load_bookmark_source
@@ -197,7 +234,7 @@ class MigrationWindow(QMainWindow):
 
     def busy(self, active):
         for item in (self.add, self.pick, self.destination, self.sources,
-                     self.policy, self.bookmarks, self.alternatives):
+                     self.policy, self.bookmarks, self.alternatives, self.associations, self.collections):
             item.setEnabled(not active)
         self.stop.setEnabled(active)
         self.progress.setVisible(active)
@@ -222,7 +259,7 @@ class MigrationWindow(QMainWindow):
         for row, item in enumerate(plan['sources']):
             target = str(Path(plan['destination']) / item['label'])
             for column, value in enumerate((item['label'], str(item['files']), size_text(item['bytes']),
-                                            str(item['conflicts']))):
+                                            str(item['conflicts']), str(item.get('cloud_only', 0)))):
                 cell = QTableWidgetItem(value)
                 if column == 0:
                     cell.setToolTip(target)
@@ -231,9 +268,34 @@ class MigrationWindow(QMainWindow):
         if plan['resume_bytes']:
             message += f" {size_text(plan['resume_bytes'])} já conferidos no destino."
         if plan['skipped']: message += f" {len(plan['skipped'])} links ou arquivos especiais serão ignorados."
+        if plan['cloud_only']:
+            message += f" {len(plan['cloud_only'])} itens dependem do conteúdo on-line e ficam pendentes."
         if plan['errors']: message += f" {len(plan['errors'])} erros de leitura; o resultado será parcial."
         if not plan['enough_space']: message += ' Escolha um destino com mais espaço.'
         self.status.setText(message)
+
+    def show_cloud_items(self):
+        if not self.plan or not self.plan.get('cloud_only'):
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Arquivos que precisam ser baixados')
+        dialog.resize(660, 440)
+        layout = QVBoxLayout(dialog)
+        description = QLabel('No OneDrive do Windows, escolha Sempre manter neste dispositivo. Aguarde a sincronização e volte a conferir as pastas. '
+                             'Para outros provedores, use o recurso equivalente de acesso offline.')
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        names = {'cloud': 'Disponível só on-line', 'unknown': 'Disponibilidade não confirmada', 'offline': 'Conteúdo offline pendente'}
+        entries = QPlainTextEdit()
+        entries.setAccessibleName('Arquivos que precisam ser baixados')
+        entries.setReadOnly(True)
+        entries.setPlainText('\n'.join(f"{self.plan['sources'][item['source']]['label']}/{item['path']} · {names[item['status']]}"
+                                       for item in self.plan['cloud_only']))
+        layout.addWidget(entries)
+        controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        controls.rejected.connect(dialog.reject)
+        layout.addWidget(controls)
+        dialog.exec()
 
     def start_copy(self):
         if not self.plan: return
@@ -254,7 +316,8 @@ class MigrationWindow(QMainWindow):
                   'cancelled': 'Importação cancelada. Os arquivos já concluídos foram mantidos.'}
         self.status.setText(states.get(report['status'], report['status']) +
                             f" {len(report['copied'])} copiados, {len(report.get('already_verified', []))} já conferidos, "
-                            f"{len(report['skipped'])} ignorados e {len(report['errors'])} erros." + ending)
+                            f"{len(report['skipped'])} ignorados, {len(report.get('online_files_pending', []))} pendentes on-line "
+                            f"e {len(report['errors'])} erros." + ending)
         self.plan = None
 
     def show_progress(self, info):

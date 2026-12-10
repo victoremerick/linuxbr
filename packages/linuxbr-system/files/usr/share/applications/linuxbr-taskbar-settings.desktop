@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Barra de tarefas por monitor
+Comment=Escolha os monitores e as janelas da barra de tarefas
+Exec=/usr/bin/python3 /usr/lib/linuxbr-system/desktop_panels.py
+Icon=preferences-desktop-display
+Categories=Settings;DesktopSettings;
+Keywords=monitor;barra;tarefas;painel;
+Terminal=false
+StartupNotify=true

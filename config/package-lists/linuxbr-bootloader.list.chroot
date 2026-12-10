@@ -6,3 +6,7 @@ grub-pc-bin
 grub-efi-amd64-signed
 shim-signed
 efibootmgr
+cryptsetup-initramfs
+systemd-cryptsetup
+keyutils
+squashfs-tools
