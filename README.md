@@ -595,3 +595,7 @@ A Alpha 3 tambem integra NetworkManager e systemd-resolved durante a migracao e 
 ### 1.2 Alpha 4
 
 A verificacao manual mostra um resultado claro e mantem os detalhes tecnicos recolhidos por padrao. A protecao inclui a verificacao de DNS depois da transacao. A renovacao dos metadados usa um publicador separado do servidor web, sem chave privada na hospedagem.
+
+### 1.2 Alpha 5
+
+Os pontos Btrfs preservam a instalacao automatica pausada no sistema recuperado, impedindo um ciclo de reaplicacao da versao com problema. A configuracao do sistema em uso permanece intacta. A interface permite revisar e retomar as atualizacoes.

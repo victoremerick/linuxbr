@@ -1,0 +1,12 @@
+{
+  "version": "1.2.0~alpha5",
+  "componentes_conferidos": 12,
+  "atualizacao_integrada": "PASS",
+  "snapshot_somente_leitura": true,
+  "versao_no_snapshot": "1.2.0~alpha4",
+  "pausa_automatica_na_recuperacao": "PASS",
+  "atualizacao_automatica_ativa": true,
+  "dns_pos_atualizacao": "PASS",
+  "integridade_apt_dpkg": "PASS",
+  "motor_instalado_identico_ao_validado": true
+}

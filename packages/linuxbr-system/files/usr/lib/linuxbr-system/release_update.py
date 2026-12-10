@@ -57,6 +57,20 @@ def save(value):
         history.write_text(STATE.read_text())
         history.chmod(0o644)
 
+def pause_recovered_updates(snapshot_root, target):
+    config = snapshot_root / 'etc/linuxbr/release-updates.json'
+    if config.is_symlink() or not config.parent.resolve().is_relative_to(snapshot_root.resolve()):
+        raise ValueError('Destino de politica de recuperacao invalido.')
+    value = json.loads(config.read_text()) if config.is_file() else {'schema': 1}
+    value['automatic'] = False
+    value['paused_after_recovery'] = target
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with config.open('w') as stream:
+        stream.write(json.dumps(value, indent=2) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    config.chmod(0o644)
+
 def snapshot(target):
     fs = run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '/']).strip()
     if fs != 'btrfs':
@@ -80,8 +94,11 @@ def snapshot(target):
         folder.mkdir(mode=0o700, exist_ok=True)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')
         label = 'before-' + re.sub(r'[^a-zA-Z0-9._-]', '_', target) + '-' + stamp
-        run(['/usr/bin/btrfs', 'subvolume', 'snapshot', '-r', str(top / fsroot.lstrip('/')), str(folder / label)])
-        return {'type': 'btrfs', 'device': device, 'subvolume': 'linuxbr-recovery/' + label, 'root_subvolume': fsroot}
+        destination = folder / label
+        run(['/usr/bin/btrfs', 'subvolume', 'snapshot', str(top / fsroot.lstrip('/')), str(destination)])
+        pause_recovered_updates(destination, target)
+        run(['/usr/bin/btrfs', 'property', 'set', '-ts', str(destination), 'ro', 'true'])
+        return {'type': 'btrfs', 'device': device, 'subvolume': 'linuxbr-recovery/' + label, 'root_subvolume': fsroot, 'automatic_updates_paused_after_restore': True}
     finally:
         run(['/usr/bin/umount', str(top)])
 
@@ -128,6 +145,8 @@ def main():
     if args.action in ('enable-automatic', 'disable-automatic'):
         config = json.loads(CONFIG.read_text()) if CONFIG.is_file() else {'schema': 1}
         config['automatic'] = args.action == 'enable-automatic'
+        if config['automatic']:
+            config.pop('paused_after_recovery', None)
         CONFIG.parent.mkdir(parents=True, exist_ok=True)
         temporary = CONFIG.with_suffix('.tmp')
         temporary.write_text(json.dumps(config, indent=2) + '\n')

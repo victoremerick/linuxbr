@@ -11,3 +11,5 @@ Nao ha reinicio automatico. Uma falha preserva o ponto de recuperacao e os regis
 A opcao Instalar novas versoes automaticamente pode ser alterada com autenticacao administrativa. As atualizacoes de aplicativos continuam acessiveis pela Loja.
 
 O canal preview publica versoes de desenvolvimento. A chave publica acompanha o sistema. A chave privada permanece no publicador remoto, fora da hospedagem compartilhada. O publicador renova os metadados a cada 12 horas e os envia por SSH; os clientes recusam metadados vencidos apos 14 dias. O endpoint PHP apenas serve os tres arquivos assinados de Release, sem acesso a chaves privadas.
+
+O snapshot Btrfs conserva a instalacao automatica pausada para o sistema restaurado. A politica do sistema em uso nao e alterada. Depois de recuperar, o administrador revisa a versao e decide quando reativar as atualizacoes nas Configuracoes.

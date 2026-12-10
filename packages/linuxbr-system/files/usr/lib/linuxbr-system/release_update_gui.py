@@ -150,6 +150,9 @@ class ReleaseUpdatePage(QWidget):
         state = self.read('/var/lib/linuxbr/release-update/status.json')
         messages = {'updated':'O Linux BR est\u00e1 atualizado.', 'completed':'A atualiza\u00e7\u00e3o completa foi conclu\u00edda.', 'installing':'A atualiza\u00e7\u00e3o est\u00e1 em andamento.', 'available':'Nova vers\u00e3o dispon\u00edvel: ' + state.get('target',''), 'failed':'A \u00faltima verifica\u00e7\u00e3o n\u00e3o foi conclu\u00edda. Use Verificar e atualizar para consultar os detalhes.'}
         self.status.setText(messages.get(state.get('status'), 'Verifique se h\u00e1 uma nova vers\u00e3o dispon\u00edvel.'))
+        policy = self.read('/etc/linuxbr/release-updates.json')
+        if policy.get('automatic') is False and policy.get('paused_after_recovery'):
+            self.status.setText('Atualiza\u00e7\u00f5es autom\u00e1ticas pausadas ap\u00f3s a recupera\u00e7\u00e3o. Revise a vers\u00e3o antes de retom\u00e1-las.')
         self.automatic.blockSignals(True)
         self.automatic.setChecked(self.read('/etc/linuxbr/release-updates.json').get('automatic') is True)
         self.automatic.blockSignals(False)

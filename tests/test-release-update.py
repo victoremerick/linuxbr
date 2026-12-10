@@ -77,4 +77,24 @@ class PostUpdateHealth(unittest.TestCase):
             self.assertEqual(value['recovery']['type'],'btrfs')
             self.assertNotEqual(value['status'],'completed')
 
+class RecoveryPolicy(unittest.TestCase):
+    def test_snapshot_pauses_updates_without_changing_running_policy(self):
+        import tempfile,json
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);running=base/'running.json';running.write_text('{"automatic":true}')
+            snapshot=base/'snapshot';config=snapshot/'etc/linuxbr/release-updates.json';config.parent.mkdir(parents=True);config.write_text('{"schema":1,"automatic":true,"custom":"preserve"}')
+            update.pause_recovered_updates(snapshot,'1.2.0~alpha5')
+            value=json.loads(config.read_text())
+            self.assertIs(value['automatic'],False)
+            self.assertEqual(value['paused_after_recovery'],'1.2.0~alpha5')
+            self.assertEqual(value['custom'],'preserve')
+            self.assertIs(json.loads(running.read_text())['automatic'],True)
+    def test_snapshot_policy_rejects_symlink_escape(self):
+        import tempfile,json
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);snapshot=base/'snapshot';snapshot.mkdir();outside=base/'outside';outside.mkdir();config=outside/'release-updates.json';config.write_text('{"automatic":true}')
+            (snapshot/'etc').mkdir();(snapshot/'etc/linuxbr').symlink_to(outside,target_is_directory=True)
+            with self.assertRaises(ValueError):update.pause_recovered_updates(snapshot,'1.2.0~alpha5')
+            self.assertIs(json.loads(config.read_text())['automatic'],True)
+
 if __name__=='__main__':unittest.main(verbosity=2)
