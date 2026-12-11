@@ -137,3 +137,5 @@ O escopo complementa a [instalação e configuração inicial](INSTALACAO-E-CONF
 ## Escopo confirmado para a 1.3
 
 A reformulação do Gerenciador de Tarefas, com as abas Processos, Desempenho, Inicialização e Serviços, está registrada no [planejamento da versão 1.3](VERSAO-1.3.md).
+
+A versão 1.3 também adota os dois designs aprovados como base visual de todo o sistema, com revisão de cada programa e tela e temas claro e escuro conforme a preferência persistente do usuário. O escopo está no [planejamento da versão 1.3](VERSAO-1.3.md#identidade-visual-de-todo-o-sistema).

@@ -3,6 +3,39 @@
 Status: requisitos registrados para implementação na versão 1.3.
 Registro: 11/12/2026.
 
+## Identidade visual de todo o sistema
+
+Diretriz aprovada em 11/12/2026: usar os dois designs de avaliação do Gerenciador de Tarefas como base visual para todo o Linux BR 1.3, revisando cada programa e cada tela do sistema.
+
+### Referências aprovadas
+
+- **Tema escuro:** primeiro protótipo do Gerenciador de Tarefas apresentado e aprovado como referência escura (`gerenciador-tarefas-1-3.html`).
+- **Tema claro:** segundo protótipo, apresentado em seguida com o tema claro fixado (`gerenciador-tarefas-1-3-claro.html`).
+- As referências foram apresentadas na conversa de avaliação do design da versão 1.3 em 11/12/2026. Os protótipos exploram navegação lateral e abas compactas; a adoção do padrão visual não implica escolher uma dessas duas formas de navegação sem avaliar o contexto da tela.
+
+### Padrão comum
+
+- Manter a mesma linguagem visual nos dois temas: estrutura, hierarquia, tipografia, espaçamento, ícones, tabelas, botões, campos, menus, abas, gráficos e diálogos.
+- Usar superfícies limpas, separadores discretos, textos legíveis e destaque consistente para seleção, foco, estados e ações.
+- Definir cores semânticas compartilhadas para fundo, superfície, texto, borda, destaque, sucesso, atenção e erro, com valores próprios para cada tema.
+- Manter as mesmas funções, posições de ações e comportamento ao alternar os temas.
+
+### Escolha do usuário
+
+- Disponibilizar **Claro** e **Escuro** em uma preferência central de aparência.
+- Aplicar a escolha a todo o sistema e aos programas, preservando a preferência individual entre sessões e reinicializações.
+- Alterar o tema da sessão em uso sem exigir reinicialização quando suportado e abrir novas janelas já no tema escolhido, evitando flashes do tema oposto.
+- Não substituir automaticamente a preferência explícita do usuário.
+
+### Revisão de cada programa e tela
+
+- Inventariar todos os programas e telas do sistema e acompanhar, individualmente, o estado da revisão e da adequação visual.
+- Revisar Gerenciador de Tarefas, Explorador de Arquivos, Configurações, Loja, Atualizações, recuperação, rede, discos, usuários, máquinas virtuais, Terminal e demais programas distribuídos com o sistema.
+- Incluir área de trabalho, barra de tarefas, menu Iniciar, menus de contexto, notificações, propriedades, confirmações, autenticação e demais diálogos; revisar também instalação, login e recuperação conforme o contexto de uso.
+- Aplicar os componentes comuns às interfaces próprias e integrar os temas de aplicações Qt, GTK e outras tecnologias distribuídas. Qualquer incompatibilidade deve ser registrada como pendência explícita da revisão.
+- Conferir legibilidade, contraste, foco, estados desabilitados, ações destrutivas e gráficos em ambos os temas, sem depender apenas de cor para transmitir informação.
+- Registrar a validação de cada programa ou tela com evidências nos temas claro e escuro. A revisão não se encerra apenas com a mudança do Gerenciador de Tarefas.
+
 ## Gerenciador de Tarefas
 
 Reformular o aplicativo para ficar mais próximo do Gerenciador de Tarefas do Windows, com interface mais limpa, navegação clara e quatro abas: Processos, Desempenho, Inicialização e Serviços.
@@ -41,6 +74,9 @@ Distinguir os dispositivos individualmente. Informações que o hardware ou o dr
 
 ## Critérios de aceite
 
+- Os dois protótipos aprovados orientam a identidade visual de todo o sistema.
+- Todos os programas e telas do inventário foram revisados nos temas claro e escuro; incompatibilidades permanecem visíveis como pendências.
+- A preferência de tema é central, individual por usuário, persistente e aplicada de forma consistente às telas e aos programas.
 - As quatro abas estão acessíveis no Gerenciador de Tarefas com visual consistente e mais limpo.
 - Cada processo oferece finalização direta com confirmação; cancelar não encerra o processo.
 - Desempenho apresenta detalhes de CPU, RAM, discos, GPUs e adaptadores de rede, separando os dispositivos.
