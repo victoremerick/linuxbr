@@ -133,3 +133,7 @@ O escopo complementa a [instalação e configuração inicial](INSTALACAO-E-CONF
 98. **Acesso de suporte com consentimento temporário.** Exibir quem solicitou, o escopo concedido e um controle para encerrar a sessão.
 99. **Exportação de auditoria por intervalo.** Gerar um registro verificável de políticas, exceções e ações administrativas para revisão.
 100. **Retirada de computador da organização.** Revogar as credenciais gerenciadas, remover regras organizacionais e confirmar o estado ao final.
+
+## Escopo confirmado para a 1.3
+
+A reformulação do Gerenciador de Tarefas, com as abas Processos, Desempenho, Inicialização e Serviços, está registrada no [planejamento da versão 1.3](VERSAO-1.3.md).
